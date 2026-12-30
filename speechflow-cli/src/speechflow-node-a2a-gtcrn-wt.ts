@@ -26,26 +26,24 @@ const log = (level: string, message: string) => {
 }
 
 /*  initialize globals  */
-;(async () => {
-    try {
-        /*  create denoiser  */
-        const config: SherpaOnnxDenoiserConfig = {
-            model: {
-                gtcrn: {
-                    model: modelPath
-                }
-            },
-            numThreads: 1
-        }
-        denoiser = SherpaOnnx.createOfflineSpeechDenoiser(config)
-        log("info", "GTCRN denoiser initialized")
-        parentPort!.postMessage({ type: "ready" })
+try {
+    /*  create denoiser  */
+    const config: SherpaOnnxDenoiserConfig = {
+        model: {
+            gtcrn: {
+                model: modelPath
+            }
+        },
+        numThreads: 1
     }
-    catch (err) {
-        parentPort!.postMessage({ type: "failed", message: `failed to initialize GTCRN: ${err}` })
-        process.exit(1)
-    }
-})()
+    denoiser = SherpaOnnx.createOfflineSpeechDenoiser(config)
+    log("info", "GTCRN denoiser initialized")
+    parentPort!.postMessage({ type: "ready" })
+}
+catch (err) {
+    parentPort!.postMessage({ type: "failed", message: `failed to initialize GTCRN: ${err}` })
+    process.exit(1)
+}
 
 /*  receive messages  */
 parentPort!.on("message", (msg) => {
@@ -53,16 +51,12 @@ parentPort!.on("message", (msg) => {
         const { id, samples } = msg
 
         /*  process with GTCRN denoiser
-            NOTICE: GTCRN can also resample out input, but will always
-            produces 16KHz output, so we already fixate 16KHz input here!  */
+            NOTICE: GTCRN can also resample our input, but will always
+            produce 16KHz output, so we already fixate 16KHz input here!  */
         const result = denoiser.run(samples, 16000)
 
         /*  copy to transferable ArrayBuffer and send back to parent  */
         const samplesDenoised = new Float32Array(result.samples)
         parentPort!.postMessage({ type: "process-done", id, data: samplesDenoised }, [ samplesDenoised.buffer ])
-    }
-    else if (msg.type === "close") {
-        /*  shutdown this process  */
-        process.exit(0)
     }
 })

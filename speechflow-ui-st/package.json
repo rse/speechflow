@@ -20,7 +20,6 @@
         "@opensumi/reconnecting-websocket": "4.4.0",
         "axios":                            "1.23.0",
         "typopro-web":                      "4.2.9",
-        "@fortawesome/fontawesome-free":    "7.3.1",
         "patch-package":                    "8.0.1",
         "@rse/stx":                         "1.1.7",
         "animejs":                          "5.1.0"

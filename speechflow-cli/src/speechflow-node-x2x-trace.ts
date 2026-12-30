@@ -50,10 +50,7 @@ export default class SpeechFlowNodeX2XTrace extends SpeechFlowNode {
     async open () {
         /*  wrapper for local logging  */
         const log = (level: string, msg: string) => {
-            if (this.params.name !== undefined)
-                this.log(level, `[${this.params.name}]: ${msg}`)
-            else
-                this.log(level, msg)
+            this.log(level, `[${this.params.name}]: ${msg}`)
         }
 
         /*  clear destruction flag  */
@@ -101,18 +98,18 @@ export default class SpeechFlowNodeX2XTrace extends SpeechFlowNode {
                     if (self.params.type === "text") {
                         log("debug", fmtChunkBase(chunk) +
                             `payload-type=String payload-length=${chunk.payload.length} ` +
-                            `payload-content="${chunk.payload.toString()}" ` +
+                            `payload-content="${chunk.payload}" ` +
                             `meta=${fmtMeta(chunk.meta)}`)
                         if (self.params.dashboard !== "")
-                            self.sendDashboard("text", self.params.dashboard, chunk.kind, chunk.payload.toString())
+                            self.sendDashboard("text", self.params.dashboard, chunk.kind, chunk.payload)
                     }
                     else
                         error = new Error(`${self.params.type} chunk: seen String instead of Buffer chunk type`)
                 }
-                if (self.params.mode === "sink")
-                    callback()
-                else if (error !== undefined)
+                if (error !== undefined)
                     callback(error)
+                else if (self.params.mode === "sink")
+                    callback()
                 else {
                     this.push(chunk, encoding)
                     callback()

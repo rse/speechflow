@@ -6,8 +6,33 @@ ChangeLog
 ------------------
 
 - FEATURE [infr, othr]: add "t2a-kanti" node for tiny, embedded, local English text-to-speech
+- IMPROVEMENT [code]: support option "--verbose", reject invalid log levels, and let option "-S" work standalone
+- IMPROVEMENT [code, docs]: validate more node parameters (gender, meter, supertonic, vban) and the sample rate of "a2a-rnnoise"
+- IMPROVEMENT [code]: reject malformed or wrongly typed chunks received by "xio-mqtt" and "xio-websocket" nodes
+- IMPROVEMENT [code]: capture audio in Web Audio based nodes without re-allocations and copying
+- BUGFIX [code]: avoid hanging process on short inputs and correctly shutdown on failing node open or shutdown
+- BUGFIX [code]: make pruning of unnecessary node connections independent of the node order
+- BUGFIX [code]: accept non-string arguments in API requests and regularly close WebSocket connections on shutdown
+- BUGFIX [code]: await trailing transcripts at end of stream in "a2t-deepgram" and "a2t-openai" nodes
+- BUGFIX [code]: fix suspending, timestamps, and "nova-3" keywords in "a2t-deepgram" node
+- BUGFIX [code]: fix re-connect in "a2t-amazon" and fallback timestamps in "a2t-google" node
+- BUGFIX [code]: fix lost trailing audio, stalling, and wrong classification in "a2a-filler", "a2a-gender", and "a2a-vad" nodes
+- BUGFIX [code]: fix gain handling in "a2a-gain", "a2a-expander", and "a2a-compressor" (incl. shared bus) nodes
+- BUGFIX [code]: report errors of "a2a-ffmpeg" process and no longer report regular closing of noise suppression nodes as errors
+- BUGFIX [code]: avoid click noise in "t2a-google" and wrong usage percentage in "t2a-elevenlabs" node
+- BUGFIX [code]: fix word timings and blank chunks in "t2t-sentence", and highlighting and VTT parsing in "t2t-subtitle" node
+- BUGFIX [code]: ignore intermediate chunks and fix final timestamp in "t2t-summary", and retry on throttling in "t2t-amazon" node
+- BUGFIX [code]: honor cache directory, Anthropic thinking blocks, and untagged Ollama models in LLM-based nodes
+- BUGFIX [code]: fix packet format, channel count, clamping, and crashes on malformed packets in "xio-vban" node
+- BUGFIX [code]: drop chunks instead of dying while "xio-websocket" and "xio-mqtt" nodes are not connected
+- BUGFIX [code]: fix binary standard I/O in "xio-file", process exit in "xio-exec", and chunk durations in "xio-device" node
+- BUGFIX [code]: no longer truncate audio chunks and enforce the connection limit in "xio-webrtc" node
+- BUGFIX [code]: fix invisible subtitles, duplicate dashboard texts, and fade-out easing in the user interfaces
 - BUGFIX [infr]: avoid crash on short option "-C" by no longer letting "node-pre-gyp" parse our arguments
 - UPDATE [infr]: upgrade NPM dependencies and patches
+- CLEANUP [code, docs]: **BREAKING**: remove parameter "segment" of "a2a-filler" node, which never had any effect
+- CLEANUP [code, infr]: remove unused code, casts, checks, imports, and the Font Awesome dependency of the user interfaces
+- REFACTOR [code]: factor out duplicated stream, queue, timeout, and broadcast code into shared utility functions
 
 2.5.1 (2026-11-03)
 ------------------

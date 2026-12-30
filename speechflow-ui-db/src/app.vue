@@ -25,8 +25,8 @@
                         v-if="block.type === 'text'"
                         class="text-col"
                         v-bind:class="{ intermediate: block.lastKind === 'intermediate' }">
-                        <div v-bind:key="value"
-                            v-for="value in block.value"
+                        <div v-bind:key="idx"
+                            v-for="(value, idx) of block.value"
                             class="text-value">
                             {{ value }}
                         </div>
@@ -40,14 +40,14 @@
         <div class="popups">
             <div class="popup-cols">
                 <div class="popup"
-                    v-for="(entry) in popup"
+                    v-for="entry of popup"
                     v-bind:class="{ warning: entry.level === 'warning', error: entry.level === 'error' }"
                     v-bind:ref="`popup-${entry.id}`"
                     v-bind:key="entry.id">
-                    <span class="time">[{{  DateTime.fromMillis(entry.time).toFormat("yyyy-MM-dd HH:mm:ss") }}]&nbsp;</span>
-                    <span class="level">{{  entry.level.toUpperCase()  }}:&nbsp;</span>
-                    <span class="node" v-show="entry.node !== ''">{{  entry.node  }}:&nbsp;</span>
-                    <span class="message">{{  entry.message  }}</span>
+                    <span class="time">[{{ DateTime.fromMillis(entry.time).toFormat("yyyy-MM-dd HH:mm:ss") }}]&nbsp;</span>
+                    <span class="level">{{ entry.level.toUpperCase() }}:&nbsp;</span>
+                    <span class="node" v-show="entry.node !== ''">{{ entry.node }}:&nbsp;</span>
+                    <span class="message">{{ entry.message }}</span>
                 </div>
             </div>
         </div>
@@ -75,9 +75,6 @@
         .block
             height: calc(100% - 0.5vw)
             margin-right: 0.5vw
-            flex-direction: column
-            align-items: flex-end
-            justify-content: flex-end
             &:last-child
                 margin-right: 0
             &:has(.audio-col)
@@ -211,7 +208,7 @@ type Info = {
     name:        string,
     value:       number | string[],
     lastKind:    string,
-    lufsBuffer?: LufsEntry[],
+    lufsEntry?:  LufsEntry,
     muted?:      boolean
 }
 
@@ -253,15 +250,15 @@ export default defineComponent({
         urlWS.protocol = (urlHTTP.protocol === "https:" ? "wss:" : "ws:")
 
         /*  load dashboard configuration  */
-        const response = await axios.get(`${urlHTTP.toString()}/dashboard`)
+        const response = await axios.get<{ type: string, id: string, name: string }[]>(`${urlHTTP.toString()}/dashboard`)
         for (const block of response.data) {
             if (block.type === "audio")
-                this.info.push({ type: block.type, id: block.id, name: block.name, value: -60, lastKind: "", lufsBuffer: [], muted: false })
+                this.info.push({ type: block.type, id: block.id, name: block.name, value: -60, lastKind: "", muted: false })
             else if (block.type === "text")
                 this.info.push({ type: block.type, id: block.id, name: block.name, value: [], lastKind: "" })
         }
 
-        /*  start timer to update LUFS display values from buffered entries  */
+        /*  start timer to update LUFS display values from latest entries  */
         this.lufsTimer = setInterval(() => {
             this.updateLufsDisplayValues()
         }, lufsTickMs)
@@ -286,51 +283,28 @@ export default defineComponent({
         /*  track connection open/close  */
         let initially = true
         let popupId = 0
-        this.ws.addEventListener("open", (ev) => {
-            if (initially) {
-                initially = false
-                this.log("INFO", "WebSocket server connection: opened")
-                this.popup.unshift({
-                    id:       popupId++,
-                    time:     Date.now(),
-                    node:     "",
-                    level:    "info",
-                    message:  "server connection: opened",
-                    removing: false
-                })
-            }
-            else {
-                this.log("INFO", "WebSocket server connection: re-opened")
-                this.popup.unshift({
-                    id:       popupId++,
-                    time:     Date.now(),
-                    node:     "",
-                    level:    "info",
-                    message:  "server connection: re-opened",
-                    removing: false
-                })
-            }
+        const addPopup = (level: string, message: string, node = "", time = Date.now()) => {
+            this.popup.unshift({ id: popupId++, time, node, level, message, removing: false })
+        }
+        this.ws.addEventListener("open", () => {
+            const state = initially ? "opened" : "re-opened"
+            initially = false
+            this.log("INFO", `WebSocket server connection: ${state}`)
+            addPopup("info", `server connection: ${state}`)
         })
-        this.ws.addEventListener("close", (ev) => {
-            /*  reset meters and clear LUFS buffers  */
+        this.ws.addEventListener("close", () => {
+            /*  reset meters and forget latest LUFS entries  */
             for (const block of this.info) {
-                if (block.type === "audio" && block.lufsBuffer !== undefined) {
+                if (block.type === "audio") {
                     block.value = -60
-                    block.lufsBuffer.length = 0
+                    block.lufsEntry = undefined
                     block.muted = false
                 }
             }
 
             /*  drop notice  */
             this.log("INFO", "WebSocket server connection: closed")
-            this.popup.unshift({
-                id:       popupId++,
-                time:     Date.now(),
-                node:     "",
-                level:    "warning",
-                message:  "server connection: closed",
-                removing: false
-            })
+            addPopup("warning", "server connection: closed")
         })
 
         /*  receive messages  */
@@ -340,7 +314,7 @@ export default defineComponent({
                 event = JSON.parse(ev.data)
             }
             catch (error) {
-                this.log("ERROR", "Failed to parse WebSocket message", { error, data: ev.data })
+                this.log("ERROR", "Failed to parse WebSocket message", { error: String(error), data: ev.data })
                 return
             }
             if (event.response === "DASHBOARD") {
@@ -348,10 +322,10 @@ export default defineComponent({
                 const [ type, id, kind, value, muted ] = event.args
                 for (const block of this.info) {
                     if (block.type === type && block.id === id) {
-                        if (block.type === "audio" && block.lufsBuffer !== undefined) {
-                            /*  buffer LUFS values for temporal averaging  */
+                        if (block.type === "audio") {
+                            /*  remember latest LUFS value for display ballistics  */
                             if (kind === "final" && typeof value === "number")
-                                block.lufsBuffer.push({ value, time: Date.now() })
+                                block.lufsEntry = { value, time: Date.now() }
                             block.muted = (muted === true)
                         }
                         else {
@@ -376,7 +350,7 @@ export default defineComponent({
             else if (event.response === "HINT") {
                 const node = event.node
                 const [ time, level, message ] = event.args
-                this.popup.unshift({ id: popupId++, time, node, level, message, removing: false })
+                addPopup(level, message, node, time)
             }
         })
     },
@@ -395,6 +369,7 @@ export default defineComponent({
         }
     },
     methods: {
+        /*  helper function for console logging  */
         log (level: string, msg: string, data: { [ key: string ]: any } | null = null) {
             const timestamp = DateTime.now().toFormat("yyyy-MM-dd HH:mm:ss.SSS")
             let output = `${timestamp} [${level}]: ${msg}`
@@ -406,21 +381,17 @@ export default defineComponent({
             console.log(output)
         },
 
-        /*  update LUFS display values from buffered entries  */
+        /*  update LUFS display values from latest entries  */
         updateLufsDisplayValues () {
             const now = Date.now()
             for (const block of this.info) {
-                if (block.type !== "audio" || block.lufsBuffer === undefined)
+                if (block.type !== "audio")
                     continue
 
-                /*  remove entries older than the window duration  */
-                const buffer = block.lufsBuffer
-                while (buffer.length > 0 && (now - buffer[0].time) > lufsWindowMs)
-                    buffer.shift()
-
-                /*  apply meter ballistics on newest entry (or silence):
+                /*  apply meter ballistics on latest entry (or silence, if stale):
                     rise immediately (fast attack), but fall with limited rate (slow release)  */
-                const target  = buffer.length > 0 ? buffer[buffer.length - 1].value : -60
+                const entry   = block.lufsEntry
+                const target  = entry !== undefined && (now - entry.time) <= lufsWindowMs ? entry.value : -60
                 const current = block.value as number
                 block.value = target >= current ?
                     target :
@@ -437,7 +408,7 @@ export default defineComponent({
                     anime.animate(el, {
                         opacity:  [ 1, 0 ],
                         duration: 2000,
-                        easing:   "easeOutQuad",
+                        ease:     "outQuad",
                         onComplete: () => {
                             const idx = this.popup.findIndex((e) => e.id === entry.id)
                             this.popup.splice(idx, 1)

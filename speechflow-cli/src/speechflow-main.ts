@@ -6,6 +6,8 @@
 
 /*  standard dependencies  */
 import { EventEmitter }       from "node:events"
+
+/*  external dependencies  */
 import SpeexResampler         from "speex-resampler"
 
 /*  internal dependencies  */
@@ -95,10 +97,9 @@ export default class Main {
         await graph.createAndConnectNodes(config, nodes.nodes, cfg, variables, accessBus)
         await graph.pruneConnections()
 
-        /*  prepare and open nodes and connect streams  */
+        /*  prepare and open nodes  */
         await graph.prepareNodes()
         await graph.openNodes()
-        await graph.connectStreams()
 
         /*  initialize API server  */
         const api = new APIServer(cli)
@@ -107,5 +108,8 @@ export default class Main {
         /*  setup signal handlers and track stream finishing  */
         graph.setupSignalHandlers(args, api)
         graph.trackFinishing(args, api)
+
+        /*  connect streams (at last, to not miss any stream events)  */
+        await graph.connectStreams()
     }
 }

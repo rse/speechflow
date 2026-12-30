@@ -8,19 +8,14 @@
 import * as Vue from "vue"
 import               "typopro-web/web/TypoPRO-SourceSansPro/TypoPRO-SourceSansPro-Regular.css"
 import               "typopro-web/web/TypoPRO-SourceSansPro/TypoPRO-SourceSansPro-Bold.css"
-import               "@fortawesome/fontawesome-free/js/all.min.js"
-import               "@fortawesome/fontawesome-free/css/all.min.css"
 
 /*  internal dependencies  */
 import App      from "./app.vue"
 import               "./app.styl"
 
-document.addEventListener("DOMContentLoaded", (ev: Event) => {
-    (async () => {
-        const app = Vue.createApp(App)
-        app.mount("#app")
-    })().catch((err) => {
-        console.error(`app: ERROR: top-level: ${err}`)
-    })
+/*  mount application once the DOM is ready  */
+document.addEventListener("DOMContentLoaded", () => {
+    const app = Vue.createApp(App)
+    app.mount("#app")
 })
 

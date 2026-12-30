@@ -45,15 +45,16 @@ export class NodeStatusManager {
         for (const name of Object.keys(nodes)) {
             /*  instantiate node and query its status  */
             this.cli.log("info", `gathering status of node <${name}>`)
-            const node = new nodes[name](name, cfg, {}, [])
+            let node: SpeechFlowNode
+            try {
+                node = new nodes[name](name, cfg, {}, [])
+            }
+            catch (err: unknown) {
+                this.cli.log("info", `[${name}]: failed to instantiate node <${name}>: ${util.ensureError(err).message}`)
+                continue
+            }
             node._accessBus = accessBus
-            const ac = new AbortController()
-            const status = await Promise.race<{ [ key: string ]: string | number }>([
-                node.status(),
-                util.timeout(10 * 1000, "timeout", ac.signal)
-            ]).finally(() => {
-                ac.abort()
-            }).catch((err: Error) => {
+            const status = await util.withTimeout(node.status(), 10 * 1000).catch((err: Error) => {
                 this.cli.log("warning", `[${node.id}]: failed to gather status of node <${node.id}>: ${err.message}`)
                 return {} as { [ key: string ]: string | number }
             })

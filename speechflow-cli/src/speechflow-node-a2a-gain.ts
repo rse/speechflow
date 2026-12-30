@@ -66,9 +66,10 @@ export default class SpeechFlowNodeA2AGain extends SpeechFlowNode {
                 else if (chunk.payload.byteLength % 2 !== 0)
                     callback(new Error("invalid audio buffer size (not 16-bit aligned)"))
                 else {
-                    /*  adjust chunk  */
-                    adjustGain(chunk, self.params.db)
-                    this.push(chunk)
+                    /*  adjust cloned chunk (as original chunk can be shared with other nodes)  */
+                    const chunkNew = chunk.clone() as SpeechFlowChunk & { payload: Buffer }
+                    adjustGain(chunkNew, self.params.db)
+                    this.push(chunkNew)
                     callback()
                 }
             },

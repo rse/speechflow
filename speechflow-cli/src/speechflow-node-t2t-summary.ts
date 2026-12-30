@@ -5,6 +5,7 @@
 */
 
 /*  standard dependencies  */
+import path                                from "node:path"
 import Stream                              from "node:stream"
 
 /*  internal dependencies  */
@@ -90,12 +91,6 @@ export default class SpeechFlowNodeT2TSummary extends SpeechFlowNode {
             trigger:  { type: "number", pos: 2, val: 8,                        match: (n: number) => n >= 1 && n <= 100 }
         })
 
-        /*  tell effective mode  */
-        this.log("info", `summarizing language "${this.params.lang}" ` +
-            `via ${this.params.provider} LLM (model: ${this.params.model}), ` +
-            `triggering every new ${this.params.trigger} sentences, ` +
-            `summarizing into ${this.params.size} sentences`)
-
         /*  declare node input/output format  */
         this.input  = "text"
         this.output = "text"
@@ -115,6 +110,7 @@ export default class SpeechFlowNodeT2TSummary extends SpeechFlowNode {
             api:         this.params.api,
             model:       this.params.model,
             key:         this.params.key,
+            cacheDir:    path.join(this.config.cacheDir, "transformers"),
             temperature: 0.7
         })
         this.llm.on("log", (level: string, message: string) => {
@@ -125,6 +121,12 @@ export default class SpeechFlowNodeT2TSummary extends SpeechFlowNode {
 
     /*  open node  */
     async open () {
+        /*  tell effective mode  */
+        this.log("info", `summarizing language "${this.params.lang}" ` +
+            `via ${this.params.provider} LLM (model: ${this.params.model}), ` +
+            `triggering every new ${this.params.trigger} sentences, ` +
+            `summarizing into ${this.params.size} sentences`)
+
         /*  reset internal state  */
         this.accumulatedText = ""
         this.sentencesSinceLastSummary = 0
@@ -148,6 +150,7 @@ export default class SpeechFlowNodeT2TSummary extends SpeechFlowNode {
 
         /*  establish a transform stream for summarization  */
         const self = this
+        let timestampEnd = this.timeZeroOffset
         this.stream = new Stream.Transform({
             readableObjectMode: true,
             writableObjectMode: true,
@@ -160,11 +163,16 @@ export default class SpeechFlowNodeT2TSummary extends SpeechFlowNode {
                     this.push(chunk)
                     callback()
                 }
+                else if (chunk.kind === "intermediate") {
+                    /*  ignore speculative text, as it is later replaced by a final chunk  */
+                    callback()
+                }
                 else {
                     /*  accumulate text  */
                     if (self.accumulatedText.length > 0)
                         self.accumulatedText += " "
                     self.accumulatedText += chunk.payload
+                    timestampEnd = chunk.timestampEnd
 
                     /*  count new sentences  */
                     const newSentences = self.countSentences(chunk.payload)
@@ -200,7 +208,7 @@ export default class SpeechFlowNodeT2TSummary extends SpeechFlowNode {
                     self.accumulatedText = ""
                     summarize(textToSummarize).then((summary) => {
                         const chunkNew = new SpeechFlowChunk(
-                            self.timeZeroOffset, self.timeZeroOffset,
+                            timestampEnd, timestampEnd,
                             "final", "text", summary)
                         this.push(chunkNew)
                         callback()
@@ -236,3 +244,4 @@ export default class SpeechFlowNodeT2TSummary extends SpeechFlowNode {
         }
     }
 }
+

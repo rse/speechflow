@@ -60,7 +60,7 @@ export class CLIContext {
         })
 
         /*  parse command-line arguments  */
-        const coerce = (arg: string) => Array.isArray(arg) ? arg[arg.length - 1] : arg
+        const coerce = <T>(arg: T | T[]) => Array.isArray(arg) ? arg[arg.length - 1] : arg
         this.args = await yargs()
             /* eslint @stylistic/indent: off */
             .usage(
@@ -97,11 +97,12 @@ export class CLIContext {
                 describe: "show one-time status of nodes"
             })
             .option("v", {
-                alias:    "log-level",
+                alias:    [ "verbose", "log-level" ],
                 type:     "string",
                 array:    false,
                 coerce,
                 nargs:    1,
+                choices:  [ "none", "error", "warning", "info", "debug" ],
                 default:  "warning",
                 describe: "level for verbose logging ('none', 'error', 'warning', 'info', 'debug')"
             })
@@ -216,48 +217,47 @@ export class CLIContext {
             for (const key of Object.keys(result.parsed))
                 this.cli.log("info", `loaded environment variable "${key}" from ".env" files`)
 
+        /*  short-circuit status request (which needs no configuration)  */
+        if (this.args.S) {
+            this.config = ""
+            return
+        }
+
         /*  sanity check configuration situation  */
         let n = 0
-        if (typeof this.args.e === "string" && this.args.e !== "") n++
-        if (typeof this.args.f === "string" && this.args.f !== "") n++
-        if (typeof this.args.c === "string" && this.args.c !== "") n++
+        if (this.args.e !== "") n++
+        if (this.args.f !== "") n++
+        if (this.args.c !== "") n++
         if (n === 0)
             throw new Error("need at least one FlowLink specification source (use one of the options -e, -f or -c)")
         else if (n !== 1)
             throw new Error("cannot use more than one FlowLink specification source (use only one of the options -e, -f or -c)")
 
         /*  read configuration  */
-        if (typeof this.args.e === "string" && this.args.e !== "")
+        if (this.args.e !== "")
             this.config = this.args.e
-        else if (typeof this.args.f === "string" && this.args.f !== "")
+        else if (this.args.f !== "")
             this.config = await this.cli.input(this.args.f, { encoding: "utf8" })
-        else if (typeof this.args.c === "string" && this.args.c !== "") {
+        else if (this.args.c !== "") {
             const m = this.args.c.match(/^(.+?)@(.+)$/)
             if (m === null)
                 throw new Error("invalid configuration file specification (expected \"<id>@<yaml-config-file>\")")
             const [ , id, file ] = m
             const yaml = await this.cli.input(file, { encoding: "utf8" })
             const obj: any = util.run("parsing YAML configuration", () => jsYAML.load(yaml))
-            if (obj[id] === undefined)
-                throw new Error(`no such id "${id}" found in configuration file "${file}"`)
-            this.config = obj[id] as string
+            if (typeof obj?.[id] !== "string")
+                throw new TypeError(`no such id "${id}" (with a string value) found in configuration file "${file}"`)
+            this.config = obj[id]
         }
     }
 
     /*  utility function for handling a top-level error  */
     handleTopLevelError (err: Error): never {
-        if (this.cli !== null) {
-            if (this.debug)
-                this.cli.log("error", `${err.message}\n${err.stack}`)
-            else
-                this.cli.log("error", `${err.message}`)
-        }
-        else {
-            if (this.debug)
-                process.stderr.write(`${pkg.name}: ${chalk.red("ERROR")}: ${err.message}\n${err.stack}\n`)
-            else
-                process.stderr.write(`${pkg.name}: ${chalk.red("ERROR")}: ${err.message}\n`)
-        }
+        const msg = this.debug ? `${err.message}\n${err.stack}` : err.message
+        if (this.cli !== null)
+            this.cli.log("error", msg)
+        else
+            process.stderr.write(`${pkg.name}: ${chalk.red("ERROR")}: ${msg}\n`)
         process.exit(1)
     }
 }

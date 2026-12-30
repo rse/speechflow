@@ -27,10 +27,9 @@ class ExpanderProcessor extends AudioWorkletProcessor {
     }
 
     /*  class constructor for custom option processing  */
-    constructor (options: any) {
+    constructor (options: { processorOptions: { sampleRate: number } }) {
         super()
-        const { sampleRate } = options.processorOptions
-        this.sampleRate = sampleRate as number
+        this.sampleRate = options.processorOptions.sampleRate
     }
 
     /*  determine gain difference  */
@@ -80,13 +79,6 @@ class ExpanderProcessor extends AudioWorkletProcessor {
         if (nCh !== this.env.length)
             this.env = []
 
-        /*  initially just copy input to output (pass-through)  */
-        for (let c = 0; c < output.length; c++) {
-            if (!output[c] || !input[c])
-                continue
-            output[c].set(input[c])
-        }
-
         /*  fetch parameters  */
         const thresholdDB = parameters["threshold"][0]
         const floorDB     = parameters["floor"][0]
@@ -101,19 +93,19 @@ class ExpanderProcessor extends AudioWorkletProcessor {
         for (let ch = 0; ch < nCh; ch++)
             rms[ch] = util.updateEnvelopeForChannel(this.env, this.sampleRate, ch, input[ch], attackS, releaseS)
 
-        /*  determine linear value from decibel makeup value */
+        /*  determine linear value from decibel makeup value  */
         const makeUpLin = util.dB2lin(makeupDB)
 
         /*  iterate over all channels  */
         for (let ch = 0; ch < nCh; ch++) {
             const levelDB = util.lin2dB(rms[ch])
             const gainDB  = this.gainDBFor(levelDB, thresholdDB, ratio, kneeDB)
-            let gainLin = util.dB2lin(gainDB) * makeUpLin
+            let   gainLin =util.dB2lin(gainDB) * makeUpLin
 
             /*  do not attenuate below floor  */
             const expectedOutLevelDB = levelDB + gainDB + makeupDB
             if (expectedOutLevelDB < floorDB) {
-                const neededLiftDB = floorDB - expectedOutLevelDB
+                const neededLiftDB = Math.min(floorDB - expectedOutLevelDB, -gainDB)
                 gainLin *= util.dB2lin(neededLiftDB)
             }
 

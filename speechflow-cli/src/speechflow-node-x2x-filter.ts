@@ -46,23 +46,17 @@ export default class SpeechFlowNodeX2XFilter extends SpeechFlowNode {
         this.closing = false
 
         /*  helper function for comparing two values  */
-        const comparison = (val1: any, op: string, val2: any) => {
+        const comparison = (val1: any, op: string, val2: string) => {
             val1 ??= ""
             if (op === "==" || op === "!=") {
                 /*  equal comparison  */
-                const str1 = (typeof val1 === "string" ? val1 : val1.toString())
-                const str2 = (typeof val2 === "string" ? val2 : val2.toString())
-                return (op === "==" ? (str1 === str2) : (str1 !== str2))
+                const str = (typeof val1 === "string" ? val1 : val1.toString())
+                return (op === "==" ? (str === val2) : (str !== val2))
             }
             else if (op === "~~" || op === "!~") {
                 /*  regular expression comparison  */
                 const str = (typeof val1 === "string" ? val1 : val1.toString())
-                const regexp = (
-                    val2 instanceof RegExp ?
-                        val2 :
-                        typeof val2 === "string" ?
-                            this.cachedRegExp.compile(val2) :
-                            this.cachedRegExp.compile(val2.toString()))
+                const regexp = this.cachedRegExp.compile(val2)
                 if (regexp === null) {
                     /*  fallback to literal string comparison on invalid regex  */
                     this.log("warning", `invalid regular expression: "${val2}"`)
@@ -72,16 +66,8 @@ export default class SpeechFlowNodeX2XFilter extends SpeechFlowNode {
             }
             else {
                 /*  non-equal comparison  */
-                const coerceNum = (val: any) =>
-                    typeof val === "number" ? val : (
-                        typeof val === "string" && val.match(/^[+-]?\d+$/) ? Number.parseInt(val, 10) : (
-                            typeof val === "string" && val.match(/^[+-]?(\d+\.?\d*|\d*\.?\d+)$/) ?
-                                Number.parseFloat(val) :
-                                Number(val)
-                        )
-                    )
-                const num1 = coerceNum(val1)
-                const num2 = coerceNum(val2)
+                const num1 = Number(val1)
+                const num2 = Number(val2)
                 return (
                     op === "<"  ? (num1 <  num2) :
                         op === "<=" ? (num1 <= num2) :
@@ -105,7 +91,7 @@ export default class SpeechFlowNodeX2XFilter extends SpeechFlowNode {
                     return
                 }
                 let val1: any
-                const val2: any = self.params.val
+                const val2: string = self.params.val
                 const m = self.params.var.match(/^meta:(.+)$/)
                 if (m !== null)
                     val1 = chunk.meta.get(m[1]) ?? ""

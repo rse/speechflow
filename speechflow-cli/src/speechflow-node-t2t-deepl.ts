@@ -114,8 +114,7 @@ export default class SpeechFlowNodeT2TDeepL extends SpeechFlowNode {
         }
 
         /*  shutdown DeepL API  */
-        if (this.deepl !== null)
-            this.deepl = null
+        this.deepl = null
     }
 }
 

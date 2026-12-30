@@ -212,15 +212,21 @@ export class Queue<T extends QueueElement> extends EventEmitter {
             this.silence = false
         }
     }
+
+    /*  notify about operation  */
     notify (event: string, info: any) {
         if (!this.silence)
             this.emit(event, info)
     }
+
+    /*  use a named pointer (created on demand)  */
     pointerUse (name: string): QueuePointer<T> {
         if (!this.pointers.has(name))
             this.pointers.set(name, new QueuePointer<T>(this))
         return this.pointers.get(name)!
     }
+
+    /*  delete a named pointer  */
     pointerDelete (name: string): void {
         if (!this.pointers.has(name))
             throw new Error("pointer does not exist")
@@ -244,6 +250,7 @@ export class Queue<T extends QueueElement> extends EventEmitter {
         }
     }
 
+    /*  drop all leading elements already passed by all pointers  */
     trim (): void {
         /*  determine minimum pointer position  */
         let min = this.elements.length
@@ -264,6 +271,8 @@ export class Queue<T extends QueueElement> extends EventEmitter {
             this.notify("write", { start: 0, end: min, op: "trim" })
         }
     }
+
+    /*  drop all elements and reset all pointers  */
     clear (): void {
         this.elements.length = 0
         for (const pointer of this.pointers.values())
@@ -271,19 +280,25 @@ export class Queue<T extends QueueElement> extends EventEmitter {
     }
 }
 
-/*  meta store  */
+/*  store of items associated with time intervals  */
 interface TimeStoreInterval<T> extends IntervalTree.Interval {
     item: T
 }
 export class TimeStore<T> extends EventEmitter {
     private tree = new IntervalTree.IntervalTree<TimeStoreInterval<T>>()
+
+    /*  store item for a time interval  */
     store (start: Duration, end: Duration, item: T): void {
         this.tree.insert({ low: start.toMillis(), high: end.toMillis(), item })
     }
+
+    /*  fetch all items overlapping a time interval  */
     fetch (start: Duration, end: Duration): T[] {
         const intervals = this.tree.search(start.toMillis(), end.toMillis())
         return intervals.map((interval) => interval.item)
     }
+
+    /*  remove all items which ended before a point in time  */
     prune (_before: Duration): void {
         const before = _before.toMillis()
         const intervals = this.tree.search(0, before - 1)
@@ -295,6 +310,10 @@ export class TimeStore<T> extends EventEmitter {
         this.tree = new IntervalTree.IntervalTree<TimeStoreInterval<T>>()
     }
 }
+
+/*  fetch and merge all meta information stored for a time range  */
+export const fetchMeta = (store: TimeStore<Map<string, any>>, start: Duration, end: Duration) =>
+    new Map<string, any>(store.fetch(start, end).toReversed().flatMap((meta) => Array.from(meta)))
 
 /*  asynchronous queue  */
 export class AsyncQueue<T> {
@@ -311,6 +330,8 @@ export class AsyncQueue<T> {
             this.queue.push(v)
     }
     async read () {
+        if (this.destroyed)
+            throw new Error("AsyncQueue destroyed")
         if (this.queue.length > 0)
             return this.queue.shift()!
         else
@@ -359,12 +380,16 @@ export class CachedRegExp {
 /*  set of promises  */
 export class PromiseSet<T> {
     private promises = new Set<Promise<T>>()
+
+    /*  add promise (automatically removed once settled)  */
     add (promise: Promise<T>) {
         this.promises.add(promise)
         promise.finally(() => {
             this.promises.delete(promise)
         }).catch(() => {})
     }
+
+    /*  await all promises, including ones added meanwhile (timeout in ms, 0 = unlimited)  */
     async awaitAll (timeout = 0) {
         const deadline = timeout > 0 ? Date.now() + timeout : 0
         while (this.promises.size > 0) {
@@ -372,15 +397,15 @@ export class PromiseSet<T> {
             const remaining = deadline > 0 ? deadline - Date.now() : 0
             if (deadline > 0 && remaining <= 0)
                 break
-            if (deadline > 0)
+            if (deadline > 0) {
+                const ac = new AbortController()
                 await Promise.race([
                     Promise.all(snapshot),
-                    new Promise((resolve) => { setTimeout(resolve, remaining) })
-                ])
+                    util.sleep(remaining, ac.signal)
+                ]).finally(() => { ac.abort() })
+            }
             else
                 await Promise.all(snapshot)
-            if (deadline > 0 && Date.now() >= deadline)
-                break
         }
     }
 }

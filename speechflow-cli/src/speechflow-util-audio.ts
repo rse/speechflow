@@ -125,7 +125,6 @@ export async function processInt16ArrayInSegments (
         const len = data.length - i
         const segment = new Int16Array(segmentSize)
         segment.set(data.slice(i), 0)
-        segment.fill(0, len, segmentSize)
         const result = await processor(segment)
         data.set(result.slice(0, len), i)
     }
@@ -152,8 +151,7 @@ export function updateEnvelopeForChannel (
 
     /*  iterate over all samples and calculate RMS  */
     for (const s of samples) {
-        const x = Math.abs(s)
-        const det = x * x
+        const det = s * s
         if (det > currentEnv)
             currentEnv = alphaA * currentEnv + (1 - alphaA) * det
         else
@@ -249,8 +247,30 @@ export class WebAudio {
             throw new Error("WebAudio not ready (not yet setup or already destroyed)")
         const chunkId = `chunk_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`
         return new Promise<Int16Array>((resolve, reject) => {
+            /*  convert PCM/I16 to PCM/F32  */
+            const float32Data = new Float32Array(int16Array.length)
+            for (let i = 0; i < int16Array.length; i++)
+                float32Data[i] = int16Array[i] / 32768.0
+
+            /*  prepare handler for sending input once the capture is ready  */
+            const readyHandler = (event: MessageEvent) => {
+                const { type: msgType, chunkId: msgChunkId } = event.data ?? {}
+                if (msgType === "capture-ready" && msgChunkId === chunkId) {
+                    this.captureNode?.port.removeEventListener("message", readyHandler)
+
+                    /*  send input to source node  */
+                    this.sourceNode?.port.postMessage({
+                        type: "input-chunk",
+                        chunkId,
+                        data: { pcmData: float32Data, channels: this.channels }
+                    }, [ float32Data.buffer ])
+                }
+            }
+
+            /*  give up on processing after a timeout  */
             const timeout = setTimeout(() => {
                 this.pendingPromises.delete(chunkId)
+                this.captureNode?.port.removeEventListener("message", readyHandler)
                 if (this.captureNode !== null)
                     this.captureNode.port.postMessage({ type: "cancel-capture", chunkId })
                 reject(new Error("processing timeout"))
@@ -258,26 +278,9 @@ export class WebAudio {
             if (this.captureNode !== null)
                 this.pendingPromises.set(chunkId, { resolve, reject, timeout })
             try {
-                const float32Data = new Float32Array(int16Array.length)
-                for (let i = 0; i < int16Array.length; i++)
-                    float32Data[i] = int16Array[i] / 32768.0
-
                 /*  register capture-ready handler first (before posting start-capture,
                     to avoid a race where capture-ready arrives before the listener
                     is in place)  */
-                const readyHandler = (event: MessageEvent) => {
-                    const { type: msgType, chunkId: msgChunkId } = event.data ?? {}
-                    if (msgType === "capture-ready" && msgChunkId === chunkId) {
-                        this.captureNode?.port.removeEventListener("message", readyHandler)
-
-                        /*  send input to source node  */
-                        this.sourceNode?.port.postMessage({
-                            type: "input-chunk",
-                            chunkId,
-                            data: { pcmData: float32Data, channels: this.channels }
-                        }, [ float32Data.buffer ])
-                    }
-                }
                 if (this.captureNode !== null)
                     this.captureNode.port.addEventListener("message", readyHandler)
 
@@ -292,6 +295,7 @@ export class WebAudio {
             }
             catch (error) {
                 clearTimeout(timeout)
+                this.captureNode?.port.removeEventListener("message", readyHandler)
                 if (this.captureNode !== null)
                     this.pendingPromises.delete(chunkId)
                 reject(new Error(`failed to process chunk: ${error}`))

@@ -82,7 +82,7 @@ export default class SpeechFlowNodeA2AGTCRN extends SpeechFlowNode {
             this.stream?.emit("error", err)
         })
         this.worker.on("exit", (code) => {
-            if (code !== 0)
+            if (code !== 0 && !this.closing)
                 this.log("error", `GTCRN worker thread exited with error code ${code}`)
             else
                 this.log("info", `GTCRN worker thread exited with regular code ${code}`)
@@ -169,6 +169,8 @@ export default class SpeechFlowNodeA2AGTCRN extends SpeechFlowNode {
                 }
                 if (!Buffer.isBuffer(chunk.payload))
                     callback(new Error("invalid chunk payload type"))
+                else if (chunk.payload.byteLength % 2 !== 0)
+                    callback(new Error("invalid audio buffer size (not 16-bit aligned)"))
                 else {
                     /*  resample Buffer from 48KHz (SpeechFlow) to 16KHz (GTCRN)  */
                     if (self.resamplerDown === null) {
@@ -204,6 +206,11 @@ export default class SpeechFlowNodeA2AGTCRN extends SpeechFlowNode {
                         this.push(chunkNew)
                         callback()
                     }).catch((err: unknown) => {
+                        /*  ignore errors caused by our own closing  */
+                        if (self.closing) {
+                            callback()
+                            return
+                        }
                         const error = util.ensureError(err)
                         self.log("warning", `processing of chunk failed: ${error.message}`)
                         callback(error)

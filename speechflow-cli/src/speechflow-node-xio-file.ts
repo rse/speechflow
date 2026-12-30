@@ -55,10 +55,9 @@ export default class SpeechFlowNodeXIOFile extends SpeechFlowNode {
     async open () {
         /*  determine how many bytes we need per chunk when
             the chunk should be of the required duration/size  */
-        const highWaterMarkAudio = (
-            this.config.audioSampleRate *
-            (this.config.audioBitDepth / 8)
-        ) / (1000 / this.params.chunkAudio)
+        const highWaterMarkAudio = Math.round(
+            this.config.audioSampleRate * this.params.chunkAudio / 1000
+        ) * (this.config.audioBitDepth / 8)
         const highWaterMarkText = this.params.chunkText
 
         /*  utility function: create a writable stream as chunker that
@@ -88,7 +87,6 @@ export default class SpeechFlowNodeXIOFile extends SpeechFlowNode {
                 /*  standard I/O  */
                 let chunker: Stream.PassThrough
                 if (this.params.type === "audio") {
-                    process.stdin.setEncoding()
                     chunker = new Stream.PassThrough({ highWaterMark: highWaterMarkAudio })
                 }
                 else {
@@ -118,10 +116,6 @@ export default class SpeechFlowNodeXIOFile extends SpeechFlowNode {
         else if (this.params.mode === "w") {
             if (this.params.path === "-") {
                 /*  standard I/O  */
-                if (this.params.type === "audio")
-                    process.stdout.setEncoding()
-                else
-                    process.stdout.setEncoding(this.config.textEncoding)
                 const chunker = createStdoutChunker()
                 const wrapper = util.createTransformStreamForWritableSide(this.params.type, 1)
                 this.stream = Stream.compose(wrapper, chunker)

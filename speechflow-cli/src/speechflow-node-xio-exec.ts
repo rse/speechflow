@@ -5,15 +5,15 @@
 */
 
 /*  standard dependencies  */
-import Stream                     from "node:stream"
+import Stream                                   from "node:stream"
 
 /*  external dependencies  */
 import { execa, type Subprocess, type Options } from "execa"
-import shellParser                from "shell-parser"
+import shellParser                              from "shell-parser"
 
 /*  internal dependencies  */
-import SpeechFlowNode             from "./speechflow-node"
-import * as util                  from "./speechflow-util"
+import SpeechFlowNode                           from "./speechflow-node"
+import * as util                                from "./speechflow-util"
 
 /*  SpeechFlow node for external command execution  */
 export default class SpeechFlowNodeXIOExec extends SpeechFlowNode {
@@ -59,10 +59,9 @@ export default class SpeechFlowNodeXIOExec extends SpeechFlowNode {
     async open () {
         /*  determine how many bytes we need per chunk when
             the chunk should be of the required duration/size  */
-        const highWaterMarkAudio = (
-            this.config.audioSampleRate *
-            (this.config.audioBitDepth / 8)
-        ) / (1000 / this.params.chunkAudio)
+        const highWaterMarkAudio = Math.round(
+            this.config.audioSampleRate * this.params.chunkAudio / 1000
+        ) * (this.config.audioBitDepth / 8)
         const highWaterMarkText = this.params.chunkText
 
         /*  parse command into executable and arguments
@@ -87,6 +86,7 @@ export default class SpeechFlowNodeXIOExec extends SpeechFlowNode {
         this.subprocess = execa(executable, args, {
             buffer: false,
             encoding,
+            reject: false,
             ...(this.params.mode === "rw" ? { stdin: "pipe",   stdout: "pipe"   } : {}),
             ...(this.params.mode === "r"  ? { stdin: "ignore", stdout: "pipe"   } : {}),
             ...(this.params.mode === "w"  ? { stdin: "pipe",   stdout: "ignore" } : {})
@@ -176,10 +176,6 @@ export default class SpeechFlowNodeXIOExec extends SpeechFlowNode {
                     this.log("warning", `failed to gracefully close stdin: ${error.message}`)
                 })
             }
-
-            /*  remove event listeners to prevent errors during kill sequence  */
-            this.subprocess.nodeChildProcess.removeAllListeners("error")
-            this.subprocess.nodeChildProcess.removeAllListeners("exit")
 
             /*  wait for subprocess to exit gracefully  */
             const ac2 = new AbortController()

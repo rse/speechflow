@@ -36,7 +36,7 @@ export default class SpeechFlowNodeA2AMeter extends SpeechFlowNode {
 
         /*  declare node configuration parameters  */
         this.configure({
-            interval:  { type: "number", pos: 0, val: 100 },
+            interval:  { type: "number", pos: 0, val: 100,      match: (n: number) => n > 0 },
             mode:      { type: "string", pos: 1, val: "filter", match: /^(?:filter|sink)$/ },
             dashboard: { type: "string",         val: "" },
             bus:       { type: "string",         val: "" }
@@ -80,7 +80,6 @@ export default class SpeechFlowNodeA2AMeter extends SpeechFlowNode {
         const sampleWindowDuration = 0.4 /* LUFS-M requires 400ms */
         const sampleWindowSize = Math.floor(this.config.audioSampleRate * sampleWindowDuration)
         const sampleWindow = new Float32Array(sampleWindowSize)
-        sampleWindow.fill(0, 0, sampleWindowSize)
 
         /*  chunk processing state for RMS  */
         const chunkDuration = 0.050 /* meter update frequency is about 50ms */
@@ -158,8 +157,8 @@ export default class SpeechFlowNodeA2AMeter extends SpeechFlowNode {
             lufsm = lufs?.momentary !== undefined ? Math.max(-60, lufs.momentary) : -60
 
             /*  calculate the RMS metric  */
-            const totalSamples   = chunkData.length / this.config.audioChannels
-            const duration       = totalSamples / this.config.audioSampleRate
+            const totalSamples = chunkData.length / this.config.audioChannels
+            const duration     = totalSamples / this.config.audioSampleRate
             const audioDataRMS = {
                 sampleRate:       this.config.audioSampleRate,
                 numberOfChannels: this.config.audioChannels,
@@ -175,6 +174,10 @@ export default class SpeechFlowNodeA2AMeter extends SpeechFlowNode {
                 }
             })
             rms = Math.max(-60, analysisRMS.results.rms ?? -60)
+
+            /*  short-circuit if closed during the asynchronous calculations  */
+            if (this.closing)
+                return
 
             /*  automatically clear measurement (in case no new measurements happen)  */
             if (this.silenceTimer !== null)
@@ -194,7 +197,7 @@ export default class SpeechFlowNodeA2AMeter extends SpeechFlowNode {
             calcMeter().finally(() => {
                 calculating = false
             }).catch((err: unknown) => {
-                this.log("warning", `meter calculation failed: ${err instanceof Error ? err.message : String(err)}`)
+                this.log("warning", `meter calculation failed: ${util.ensureError(err).message}`)
             })
         }, chunkDuration * 1000)
 

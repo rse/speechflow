@@ -53,7 +53,7 @@ export default class SpeechFlowNodeXIODevice extends SpeechFlowNode {
     }
 
     /*  INTERNAL: utility function for finding audio device by pseudo-URL notation  */
-    private audioDeviceFromURL (mode: "any" | "r" | "w" | "rw", url: string) {
+    private audioDeviceFromURL (mode: "r" | "w" | "rw", url: string) {
         /*  parse URL  */
         const m = url.match(/^(.+?):(.+)$/)
         if (m === null)
@@ -72,10 +72,9 @@ export default class SpeechFlowNodeXIODevice extends SpeechFlowNode {
             this.log("info", `found audio device "${device.name}" ` +
                 `(inputs: ${device.maxInputChannels}, outputs: ${device.maxOutputChannels})`)
         const device = devices.find((device) => (
-            (   (   mode === "r"   && device.maxInputChannels  > 0)
-                || (mode === "w"   && device.maxOutputChannels > 0)
-                || (mode === "rw"  && device.maxInputChannels  > 0 && device.maxOutputChannels > 0)
-                || (mode === "any" && (device.maxInputChannels > 0 || device.maxOutputChannels > 0)))
+            (   (   mode === "r"  && device.maxInputChannels  > 0)
+                || (mode === "w"  && device.maxOutputChannels > 0)
+                || (mode === "rw" && device.maxInputChannels  > 0 && device.maxOutputChannels > 0))
             && device.name.match(name)
             && device.hostAPIName === api.name
         ))
@@ -177,10 +176,9 @@ export default class SpeechFlowNodeXIODevice extends SpeechFlowNode {
 
         /*  determine how many bytes we need per chunk when
             the chunk should be the requested duration  */
-        const highwaterMark = (
-            this.config.audioSampleRate *
-            (this.config.audioBitDepth / 8)
-        ) / (1000 / this.params.chunk)
+        const highwaterMark = Math.round(
+            this.config.audioSampleRate * this.params.chunk / 1000
+        ) * (this.config.audioBitDepth / 8)
 
         /*  establish device stream  */
         if (this.params.mode === "rw")
@@ -222,6 +220,8 @@ export default class SpeechFlowNodeXIODevice extends SpeechFlowNode {
                 }).catch(catchHandler)
             ]).finally(() => {
                 ac1.abort()
+            }).catch((err: unknown) => {
+                this.log("warning", `failed to abort PortAudio: ${util.ensureError(err).message}`)
             })
             const ac2 = new AbortController()
             await Promise.race([
@@ -233,6 +233,8 @@ export default class SpeechFlowNodeXIODevice extends SpeechFlowNode {
                 }).catch(catchHandler)
             ]).finally(() => {
                 ac2.abort()
+            }).catch((err: unknown) => {
+                this.log("warning", `failed to quit PortAudio: ${util.ensureError(err).message}`)
             })
             this.io = null
         }

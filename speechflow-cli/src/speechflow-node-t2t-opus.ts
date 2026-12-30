@@ -5,15 +5,14 @@
 */
 
 /*  standard dependencies  */
-import path   from "node:path"
-import Stream from "node:stream"
+import path from "node:path"
 
 /*  external dependencies  */
 import * as Transformers from "@huggingface/transformers"
 
 /*  internal dependencies  */
-import SpeechFlowNode, { SpeechFlowChunk } from "./speechflow-node"
-import * as util                           from "./speechflow-util"
+import SpeechFlowNode from "./speechflow-node"
+import * as util      from "./speechflow-util"
 
 /*  SpeechFlow node for OPUS text-to-text translation  */
 export default class SpeechFlowNodeT2TOPUS extends SpeechFlowNode {
@@ -90,33 +89,7 @@ export default class SpeechFlowNodeT2TOPUS extends SpeechFlowNode {
         }
 
         /*  establish a transform stream and connect it to Transformers  */
-        this.stream = new Stream.Transform({
-            readableObjectMode: true,
-            writableObjectMode: true,
-            decodeStrings:      false,
-            highWaterMark:      1,
-            transform (chunk: SpeechFlowChunk, encoding, callback) {
-                if (Buffer.isBuffer(chunk.payload))
-                    callback(new Error("invalid chunk payload type"))
-                else if (chunk.payload === "") {
-                    this.push(chunk)
-                    callback()
-                }
-                else {
-                    translate(chunk.payload).then((payload) => {
-                        const chunkNew = chunk.clone()
-                        chunkNew.payload = payload
-                        this.push(chunkNew)
-                        callback()
-                    }).catch((error: unknown) => {
-                        callback(util.ensureError(error))
-                    })
-                }
-            },
-            final (callback) {
-                callback()
-            }
-        })
+        this.stream = util.createTransformStreamForText(translate)
     }
 
     /*  close node  */

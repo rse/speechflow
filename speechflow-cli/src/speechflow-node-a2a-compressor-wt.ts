@@ -26,10 +26,10 @@ class CompressorProcessor extends AudioWorkletProcessor {
     }
 
     /*  class constructor for custom option processing  */
-    constructor (options: any) {
+    constructor (options: { processorOptions: { sampleRate: number } }) {
         super()
         const { sampleRate } = options.processorOptions
-        this.sampleRate = sampleRate as number
+        this.sampleRate = sampleRate
     }
 
     /*  determine gain difference  */
@@ -60,7 +60,7 @@ class CompressorProcessor extends AudioWorkletProcessor {
         return targetOut - levelDB
     }
 
-    /*  process a single sample frame  */
+    /*  process a single render quantum (block of sample frames)  */
     process (
         inputs:     Float32Array[][],
         outputs:    Float32Array[][],
@@ -78,13 +78,6 @@ class CompressorProcessor extends AudioWorkletProcessor {
         /*  reset envelope array if channel count changed  */
         if (nCh !== this.env.length)
             this.env = []
-
-        /*  initially just copy input to output (pass-through)  */
-        for (let c = 0; c < output.length; c++) {
-            if (!output[c] || !input[c])
-                continue
-            output[c].set(input[c])
-        }
 
         /*  fetch parameters  */
         const thresholdDB = parameters["threshold"][0]

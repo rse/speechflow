@@ -4,7 +4,7 @@
 **  Licensed under GPL 3.0 <https://spdx.org/licenses/GPL-3.0-only>
 */
 
-/*  internal dependencies  */
+/*  standard dependencies  */
 import { parentPort } from "node:worker_threads"
 
 /*  external dependencies  */
@@ -33,8 +33,8 @@ parentPort!.on("message", (msg) => {
         /*  process a single audio frame  */
         const { id, data } = msg
 
-        /*  convert regular Int16Array [-32768,32768]
-            to unusual non-normalized Float32Array [-32768,32768]
+        /*  convert regular Int16Array [-32768,32767]
+            to unusual non-normalized Float32Array [-32768,32767]
             as required by RNNoise  */
         const f32a = new Float32Array(data.length)
         for (let i = 0; i < data.length; i++)
@@ -50,14 +50,5 @@ parentPort!.on("message", (msg) => {
 
         /*  send processed frame back to parent  */
         parentPort!.postMessage({ type: "process-done", id, data: i16 }, [ i16.buffer ])
-    }
-    else if (msg.type === "close") {
-        /*  shutdown this process  */
-        try {
-            denoiseState.destroy()
-        }
-        finally {
-            process.exit(0)
-        }
     }
 })

@@ -90,11 +90,12 @@ export default class SpeechFlowNodeT2TAmazon extends SpeechFlowNode {
                     attempt += 1
 
                     /*  simple backoff for transient errors  */
-                    const err = e as { name?: string, $retryable?: boolean }
+                    const err = e as { name?: string, $retryable?: object }
                     const retriable =
                         err?.name === "ThrottlingException"
+                        || err?.name === "TooManyRequestsException"
                         || err?.name === "ServiceUnavailableException"
-                        || err?.$retryable === true
+                        || err?.$retryable !== undefined
                     if (!retriable || attempt >= maxRetries)
                         break
                     const delayMs = Math.min(1000 * Math.pow(2, attempt - 1), 5000)

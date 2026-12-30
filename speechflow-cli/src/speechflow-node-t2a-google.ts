@@ -4,18 +4,14 @@
 **  Licensed under GPL 3.0 <https://spdx.org/licenses/GPL-3.0-only>
 */
 
-/*  standard dependencies  */
-import Stream from "node:stream"
-
 /*  external dependencies  */
 import * as GoogleTTS from "@google-cloud/text-to-speech"
-import { Duration }   from "luxon"
 import SpeexResampler from "speex-resampler"
 import * as arktype   from "arktype"
 
 /*  internal dependencies  */
-import SpeechFlowNode, { SpeechFlowChunk } from "./speechflow-node"
-import * as util                           from "./speechflow-util"
+import SpeechFlowNode from "./speechflow-node"
+import * as util      from "./speechflow-util"
 
 /*  SpeechFlow node for Google Cloud text-to-speech conversion  */
 export default class SpeechFlowNodeT2AGoogle extends SpeechFlowNode {
@@ -79,8 +75,8 @@ export default class SpeechFlowNodeT2AGoogle extends SpeechFlowNode {
         })
 
         /*  establish resampler from Google TTS's output sample rate
-            to our standard audio sample rate (48KHz)  */
-        const googleSampleRate = 24000 /*  Google TTS outputs 24kHz for LINEAR16  */
+            to our standard audio sample rate (48kHz)  */
+        const googleSampleRate = 24000 /*  Google TTS outputs 24kHz for PCM  */
         this.resampler = new SpeexResampler(1, googleSampleRate, this.config.audioSampleRate, 7)
 
         /*  perform text-to-speech operation with Google Cloud TTS API  */
@@ -93,7 +89,7 @@ export default class SpeechFlowNodeT2AGoogle extends SpeechFlowNode {
                     name:         this.params.voice
                 },
                 audioConfig: {
-                    audioEncoding:   "LINEAR16",
+                    audioEncoding:   "PCM",
                     sampleRateHertz: googleSampleRate,
                     speakingRate:    this.params.speed,
                     pitch:           this.params.pitch
@@ -109,82 +105,12 @@ export default class SpeechFlowNodeT2AGoogle extends SpeechFlowNode {
             this.log("info", `Google TTS: received audio (buffer length: ${buffer.byteLength})`)
 
             /*  resample from Google's sample rate to our standard rate  */
-            const bufferResampled = this.resampler!.processChunk(buffer)
-            this.log("info", `Google TTS: forwarding resampled audio (buffer length: ${bufferResampled.byteLength})`)
-            return bufferResampled
+            return this.resampler!.processChunk(buffer)
         }
 
         /*  create transform stream and connect it to the Google TTS API  */
-        const self = this
-        this.stream = new Stream.Transform({
-            writableObjectMode: true,
-            readableObjectMode: true,
-            decodeStrings:      false,
-            highWaterMark:      1,
-            async transform (chunk: SpeechFlowChunk, encoding, callback) {
-                if (self.closing)
-                    callback(new Error("stream already destroyed"))
-                else if (Buffer.isBuffer(chunk.payload))
-                    callback(new Error("invalid chunk payload type"))
-                else if (chunk.payload === "")
-                    callback()
-                else {
-                    let callbackCalled = false
-                    let processTimeout: ReturnType<typeof setTimeout> | null = setTimeout(() => {
-                        processTimeout = null
-                        if (!callbackCalled) {
-                            callbackCalled = true
-                            callback(new Error("Google TTS API timeout"))
-                        }
-                    }, 60 * 1000)
-                    const clearProcessTimeout = () => {
-                        if (processTimeout !== null) {
-                            clearTimeout(processTimeout)
-                            processTimeout = null
-                        }
-                    }
-                    try {
-                        if (self.closing) {
-                            clearProcessTimeout()
-                            callbackCalled = true
-                            callback(new Error("stream destroyed during processing"))
-                            return
-                        }
-                        const buffer = await textToSpeech(chunk.payload as string)
-                        clearProcessTimeout()
-                        if (callbackCalled)
-                            return
-                        callbackCalled = true
-                        if (self.closing) {
-                            callback(new Error("stream destroyed during processing"))
-                            return
-                        }
-
-                        /*  calculate actual audio duration from PCM buffer size  */
-                        const durationMs = util.audioBufferDuration(buffer,
-                            self.config.audioSampleRate, self.config.audioBitDepth) * 1000
-
-                        /*  create new chunk with recalculated timestamps  */
-                        const chunkNew = chunk.clone()
-                        chunkNew.type         = "audio"
-                        chunkNew.payload      = buffer
-                        chunkNew.timestampEnd = Duration.fromMillis(chunkNew.timestampStart.toMillis() + durationMs)
-                        this.push(chunkNew)
-                        callback()
-                    }
-                    catch (error) {
-                        clearProcessTimeout()
-                        if (callbackCalled)
-                            return
-                        callbackCalled = true
-                        callback(util.ensureError(error, "Google TTS processing failed"))
-                    }
-                }
-            },
-            final (callback) {
-                callback()
-            }
-        })
+        this.stream = util.createTransformStreamForTextToSpeech(this, "Google TTS",
+            () => this.closing, textToSpeech)
     }
 
     /*  close node  */
@@ -213,3 +139,4 @@ export default class SpeechFlowNodeT2AGoogle extends SpeechFlowNode {
         }
     }
 }
+

@@ -24,7 +24,7 @@ const writeWavHeader = (
     /*  determine header dimensions  */
     const headerLength = 44
     const maxDataSize  = Math.pow(2, 32) - 100 /* safe maximum for 32-bit WAV files */
-    const dataLength   = length ?? maxDataSize
+    const dataLength   = Math.min(length, maxDataSize)
     const fileSize     = dataLength + headerLength
     const header       = Buffer.alloc(headerLength)
 
@@ -149,10 +149,6 @@ export default class SpeechFlowNodeA2AWAV extends SpeechFlowNode {
                     }
                     else if (self.params.mode === "decode") {
                         /*  convert WAV/PCM to raw/PCM  */
-                        if (chunk.payload.length < 44) {
-                            callback(new Error("WAV header too short, expected at least 44 bytes"))
-                            return
-                        }
                         let header: ReturnType<typeof readWavHeader>
                         try {
                             header = readWavHeader(chunk.payload)

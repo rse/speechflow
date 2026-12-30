@@ -148,13 +148,6 @@ export default class SpeechFlowNodeXIOWebRTC extends SpeechFlowNode {
         const pcm = chunk.payload as Buffer
         this.pcmBuffer = Buffer.concat([ this.pcmBuffer, pcm ])
 
-        /*  prevent unbounded buffer growth  */
-        const maxBufferSize = this.OPUS_FRAME_BYTES * 10
-        if (this.pcmBuffer.length > maxBufferSize) {
-            this.log("warning", `PCM buffer overflow (${this.pcmBuffer.length} bytes), discarding excess`)
-            this.pcmBuffer = this.pcmBuffer.subarray(this.pcmBuffer.length - maxBufferSize)
-        }
-
         /*  process full Opus frames from buffer  */
         while (this.pcmBuffer.length >= this.OPUS_FRAME_BYTES) {
             const frame = this.pcmBuffer.subarray(0, this.OPUS_FRAME_BYTES)
@@ -256,7 +249,7 @@ export default class SpeechFlowNodeXIOWebRTC extends SpeechFlowNode {
         res:      http.ServerResponse,
         offer:    string,
         protocol: "WHIP" | "WHEP",
-        setupFn:  (pc: RTCPeerConnection, resourceId: string) => MediaStreamTrack | null
+        setupFn:  (pc: RTCPeerConnection) => MediaStreamTrack | null
     ) {
         /*  enforce connection limit  */
         if (this.peerConnections.size >= this.maxConnections) {
@@ -272,7 +265,10 @@ export default class SpeechFlowNodeXIOWebRTC extends SpeechFlowNode {
         /*  complete SDP offer/answer exchange and establish connection  */
         try {
             /*  protocol-specific setup  */
-            const track = setupFn(pc, resourceId)
+            const track = setupFn(pc)
+
+            /*  store connection (before any asynchronous operation to enforce the limit)  */
+            this.peerConnections.set(resourceId, { pc, track, resourceId, subscription })
 
             /*  set remote description (offer from client)  */
             await pc.setRemoteDescription({ type: "offer", sdp: offer })
@@ -280,9 +276,6 @@ export default class SpeechFlowNodeXIOWebRTC extends SpeechFlowNode {
             /*  create and set local description (answer)  */
             const answer = await pc.createAnswer()
             await pc.setLocalDescription(answer)
-
-            /*  store connection  */
-            this.peerConnections.set(resourceId, { pc, track, resourceId, subscription })
 
             /*  return SDP answer  */
             if (pc.localDescription === null || pc.localDescription === undefined)
@@ -295,6 +288,7 @@ export default class SpeechFlowNodeXIOWebRTC extends SpeechFlowNode {
             this.log("info", `${protocol} connection established: ${resourceId}`)
         }
         catch (err: unknown) {
+            this.peerConnections.delete(resourceId)
             util.shield(() => { subscription.unSubscribe() })
             this.closePeerConnection(pc)
             this.log("error", `${protocol} negotiation failed: ${util.ensureError(err).message}`)
@@ -305,7 +299,7 @@ export default class SpeechFlowNodeXIOWebRTC extends SpeechFlowNode {
 
     /*  handle WHIP POST (receiving audio from publisher)  */
     private async handleWHIP (res: http.ServerResponse, offer: string) {
-        await this.performSDPNegotiation(res, offer, "WHIP", (pc, _resourceId) => {
+        await this.performSDPNegotiation(res, offer, "WHIP", (pc) => {
             /*  handle incoming audio track  */
             pc.ontrack = (event: { track: MediaStreamTrack }) => {
                 const track = event.track
@@ -324,7 +318,7 @@ export default class SpeechFlowNodeXIOWebRTC extends SpeechFlowNode {
 
     /*  handle WHEP POST (sending audio to viewer)  */
     private async handleWHEP (res: http.ServerResponse, offer: string) {
-        await this.performSDPNegotiation(res, offer, "WHEP", (pc, _resourceId) => {
+        await this.performSDPNegotiation(res, offer, "WHEP", (pc) => {
             /*  create outbound audio track  */
             const outboundTrack = new MediaStreamTrack({ kind: "audio" })
             pc.addTrack(outboundTrack)
@@ -359,6 +353,85 @@ export default class SpeechFlowNodeXIOWebRTC extends SpeechFlowNode {
         this.closePeerConnection(conn.pc)
     }
 
+    /*  handle HTTP request of WHIP/WHEP signaling  */
+    private async handleRequest (req: http.IncomingMessage, res: http.ServerResponse) {
+        try {
+            /*  determine URL  */
+            if (req.url === undefined) {
+                res.writeHead(400, { "Content-Type": "text/plain" })
+                res.end("Bad Request")
+                return
+            }
+            const host = req.headers.host?.replace(/[^a-zA-Z0-9:.\-_]/g, "") ?? "localhost"
+            const url = new URL(req.url, `http://${host}`)
+            const pathMatch = url.pathname === this.params.path
+            const resourceMatch = url.pathname.startsWith(this.params.path + "/")
+
+            /*  CORS headers for browser clients  */
+            res.setHeader("Access-Control-Allow-Origin",   "*")
+            res.setHeader("Access-Control-Allow-Methods",  "POST, DELETE, OPTIONS")
+            res.setHeader("Access-Control-Allow-Headers",  "Content-Type")
+            res.setHeader("Access-Control-Expose-Headers", "Location")
+
+            /*  handle CORS preflight  */
+            if (req.method === "OPTIONS") {
+                res.writeHead(204)
+                res.end()
+                return
+            }
+
+            /*  handle requests...  */
+            if (req.method === "POST" && pathMatch) {
+                /*  handle WHIP/WHEP POST  */
+                const body = await this.readRequestBody(req)
+
+                /*  sanity check content type  */
+                const contentType = req.headers["content-type"]
+                if (contentType !== "application/sdp") {
+                    res.writeHead(415, { "Content-Type": "text/plain" })
+                    res.end("Unsupported Media Type")
+                    return
+                }
+
+                /*  determine if WHIP (receiving) or WHEP (sending) based on SDP content  */
+                const hasSendonly  = /\ba=sendonly\b/m.test(body)
+                const hasSendrecv  = /\ba=sendrecv\b/m.test(body)
+                const hasRecvonly  = /\ba=recvonly\b/m.test(body)
+                const isPublisher  = hasSendonly || hasSendrecv
+                const isViewer     = hasRecvonly
+
+                /*  handle protocol based on mode  */
+                if (this.params.mode === "r" && isPublisher)
+                    /*  in read mode, accept WHIP publishers  */
+                    await this.handleWHIP(res, body)
+                else if (this.params.mode === "w" && isViewer)
+                    /*  in write mode, accept WHEP viewers  */
+                    await this.handleWHEP(res, body)
+                else {
+                    res.writeHead(403, { "Content-Type": "text/plain" })
+                    res.end("Forbidden")
+                }
+            }
+            else if (req.method === "DELETE" && resourceMatch) {
+                /*  handle DELETE for connection teardown  */
+                const resourceId = url.pathname.substring(this.params.path.length + 1)
+                this.handleDELETE(res, resourceId)
+            }
+            else {
+                /*  handle unknown requests  */
+                res.writeHead(404, { "Content-Type": "text/plain" })
+                res.end("Not Found")
+            }
+        }
+        catch (err: unknown) {
+            this.log("error", `HTTP request handler failed: ${util.ensureError(err).message}`)
+            if (!res.headersSent) {
+                res.writeHead(500, { "Content-Type": "text/plain" })
+                res.end("Internal Server Error")
+            }
+        }
+    }
+
     /*  open node  */
     async open () {
         /*  setup Opus codec  */
@@ -366,9 +439,9 @@ export default class SpeechFlowNodeXIOWebRTC extends SpeechFlowNode {
         this.opusDecoder = new OpusEncoder(this.OPUS_SAMPLE_RATE, this.OPUS_CHANNELS)
 
         /*  initialize RTP state  */
-        this.rtpSequence  = Math.floor(Math.random() * 0x10000)
-        this.rtpTimestamp = Math.floor(Math.random() * 0x100000000) >>> 0
-        this.rtpSSRC      = Math.floor(Math.random() * 0x100000000) >>> 0
+        this.rtpSequence   = Math.floor(Math.random() * 0x10000)
+        this.rtpTimestamp  = Math.floor(Math.random() * 0x100000000) >>> 0
+        this.rtpSSRC       = Math.floor(Math.random() * 0x100000000) >>> 0
         this.rtpMarkerNext = true
 
         /*  setup chunk queue for incoming audio  */
@@ -379,83 +452,7 @@ export default class SpeechFlowNodeXIOWebRTC extends SpeechFlowNode {
 
         /*  setup HTTP server for WHIP/WHEP signaling  */
         const self = this
-        this.httpServer = http.createServer(async (req, res) => {
-            try {
-                /*  determine URL  */
-                if (req.url === undefined) {
-                    res.writeHead(400, { "Content-Type": "text/plain" })
-                    res.end("Bad Request")
-                    return
-                }
-                const host = req.headers.host?.replace(/[^a-zA-Z0-9:.\-_]/g, "") ?? "localhost"
-                const url = new URL(req.url, `http://${host}`)
-                const pathMatch = url.pathname === self.params.path
-                const resourceMatch = url.pathname.startsWith(self.params.path + "/")
-
-                /*  CORS headers for browser clients  */
-                res.setHeader("Access-Control-Allow-Origin",   "*")
-                res.setHeader("Access-Control-Allow-Methods",  "POST, DELETE, OPTIONS")
-                res.setHeader("Access-Control-Allow-Headers",  "Content-Type")
-                res.setHeader("Access-Control-Expose-Headers", "Location")
-
-                /*  handle CORS preflight  */
-                if (req.method === "OPTIONS") {
-                    res.writeHead(204)
-                    res.end()
-                    return
-                }
-
-                /*  handle requests...  */
-                if (req.method === "POST" && pathMatch) {
-                    /*  handle WHIP/WHEP POST  */
-                    const body = await self.readRequestBody(req)
-
-                    /*  sanity check content type  */
-                    const contentType = req.headers["content-type"]
-                    if (contentType !== "application/sdp") {
-                        res.writeHead(415, { "Content-Type": "text/plain" })
-                        res.end("Unsupported Media Type")
-                        return
-                    }
-
-                    /*  determine if WHIP (receiving) or WHEP (sending) based on SDP content  */
-                    const hasSendonly  = /\ba=sendonly\b/m.test(body)
-                    const hasSendrecv  = /\ba=sendrecv\b/m.test(body)
-                    const hasRecvonly  = /\ba=recvonly\b/m.test(body)
-                    const isPublisher  = hasSendonly || hasSendrecv
-                    const isViewer     = hasRecvonly
-
-                    /*  handle protocol based on mode  */
-                    if (self.params.mode === "r" && isPublisher)
-                        /*  in read mode, accept WHIP publishers  */
-                        await self.handleWHIP(res, body)
-                    else if (self.params.mode === "w" && isViewer)
-                        /*  in write mode, accept WHEP viewers  */
-                        await self.handleWHEP(res, body)
-                    else {
-                        res.writeHead(403, { "Content-Type": "text/plain" })
-                        res.end("Forbidden")
-                    }
-                }
-                else if (req.method === "DELETE" && resourceMatch) {
-                    /*  handle DELETE for connection teardown  */
-                    const resourceId = url.pathname.substring(self.params.path.length + 1)
-                    self.handleDELETE(res, resourceId)
-                }
-                else {
-                    /*  handle unknown requests  */
-                    res.writeHead(404, { "Content-Type": "text/plain" })
-                    res.end("Not Found")
-                }
-            }
-            catch (err: unknown) {
-                self.log("error", `HTTP request handler failed: ${util.ensureError(err).message}`)
-                if (!res.headersSent) {
-                    res.writeHead(500, { "Content-Type": "text/plain" })
-                    res.end("Internal Server Error")
-                }
-            }
-        })
+        this.httpServer = http.createServer((req, res) => this.handleRequest(req, res))
 
         /*  start HTTP server  */
         await new Promise<void>((resolve, reject) => {
@@ -470,7 +467,6 @@ export default class SpeechFlowNodeXIOWebRTC extends SpeechFlowNode {
         })
 
         /*  create duplex stream  */
-        const reads = new util.PromiseSet<void>()
         this.stream = new Stream.Duplex({
             writableObjectMode: true,
             readableObjectMode: true,
@@ -494,27 +490,7 @@ export default class SpeechFlowNodeXIOWebRTC extends SpeechFlowNode {
                 self.bufferAndEncode(chunk)
                 callback()
             },
-            async final (callback) {
-                await reads.awaitAll()
-                callback()
-            },
-            read (size: number) {
-                if (self.params.mode === "w") {
-                    self.log("error", "read operation on write mode node")
-                    this.push(null)
-                    return
-                }
-                if (self.chunkQueue === null)
-                    return
-                const queue = self.chunkQueue
-                reads.add(queue.read().then((chunk) => {
-                    this.push(chunk, "binary")
-                }).catch((err: Error) => {
-                    self.log("warning", `read on chunk queue operation failed: ${err}`)
-                    if (queue.destroyed)
-                        this.push(null)
-                }))
-            }
+            ...util.createChunkQueueReader(self.chunkQueue!, self.params.mode, (level, msg) => { self.log(level, msg) })
         })
     }
 

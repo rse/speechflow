@@ -23,7 +23,7 @@ export default class SpeechFlowNodeXIOMQTT extends SpeechFlowNode {
     /*  internal state  */
     private broker:     MQTT.MqttClient | null                   = null
     private clientId:   string                                   = (new UUID(1)).format()
-    private chunkQueue: util.AsyncQueue<SpeechFlowChunk> | null = null
+    private chunkQueue: util.AsyncQueue<SpeechFlowChunk> | null  = null
 
     /*  construct node  */
     constructor (id: string, cfg: { [ id: string ]: any }, opts: { [ id: string ]: any }, args: any[]) {
@@ -94,7 +94,7 @@ export default class SpeechFlowNodeXIOMQTT extends SpeechFlowNode {
                 })
         })
         this.broker.on("reconnect", () => {
-            this.log("info", `connection re-opened to MQTT ${this.params.url}`)
+            this.log("info", `re-opening connection to MQTT ${this.params.url}`)
         })
         this.broker.on("disconnect", (packet: MQTT.IDisconnectPacket) => {
             const reasonCode = packet.reasonCode ?? 0
@@ -108,6 +108,10 @@ export default class SpeechFlowNodeXIOMQTT extends SpeechFlowNode {
                 return
             try {
                 const chunk = util.streamChunkDecode(payload)
+                if (chunk.type !== this.params.type) {
+                    this.log("warning", `received chunk is not of ${this.params.type} type`)
+                    return
+                }
                 this.chunkQueue.write(chunk)
             }
             catch (_err: unknown) {
@@ -115,7 +119,6 @@ export default class SpeechFlowNodeXIOMQTT extends SpeechFlowNode {
             }
         })
         const self = this
-        const reads = new util.PromiseSet<void>()
         this.stream = new Stream.Duplex({
             writableObjectMode: true,
             readableObjectMode: true,
@@ -126,8 +129,10 @@ export default class SpeechFlowNodeXIOMQTT extends SpeechFlowNode {
                     callback(new Error("write operation on read-only node"))
                 else if (chunk.type !== self.params.type)
                     callback(new Error(`written chunk is not of ${self.params.type} type`))
-                else if (!self.broker!.connected)
-                    callback(new Error("still no MQTT connection available"))
+                else if (!self.broker!.connected) {
+                    self.log("warning", "still no MQTT connection available -- dropping chunk")
+                    callback()
+                }
                 else {
                     const data = Buffer.from(util.streamChunkEncode(chunk))
                     self.broker!.publish(self.params.topicWrite, data, { qos: 2, retain: false }, (err) => {
@@ -138,27 +143,7 @@ export default class SpeechFlowNodeXIOMQTT extends SpeechFlowNode {
                     })
                 }
             },
-            async final (callback) {
-                await reads.awaitAll()
-                callback()
-            },
-            read (size: number) {
-                if (self.params.mode === "w") {
-                    self.log("error", "read operation on write-only node")
-                    this.push(null)
-                    return
-                }
-                if (self.chunkQueue === null)
-                    return
-                const queue = self.chunkQueue
-                reads.add(queue.read().then((chunk) => {
-                    this.push(chunk, "binary")
-                }).catch((err: Error) => {
-                    self.log("warning", `read on chunk queue operation failed: ${err}`)
-                    if (queue.destroyed)
-                        this.push(null)
-                }))
-            }
+            ...util.createChunkQueueReader(self.chunkQueue!, self.params.mode, (level, msg) => { self.log(level, msg) })
         })
     }
 
@@ -178,8 +163,7 @@ export default class SpeechFlowNodeXIOMQTT extends SpeechFlowNode {
 
         /*  close MQTT broker  */
         if (this.broker !== null) {
-            if (this.broker.connected)
-                this.broker.end()
+            this.broker.end(!this.broker.connected)
             this.broker = null
         }
     }

@@ -9,16 +9,16 @@ import path    from "node:path"
 import Stream  from "node:stream"
 
 /*  external dependencies  */
-import * as Transformers     from "@huggingface/transformers"
-import { WaveFile }          from "wavefile"
+import * as Transformers      from "@huggingface/transformers"
+import { WaveFile }           from "wavefile"
 import { analyze, AudioData } from "audio-inspect"
-import { Duration }          from "luxon"
+import { Duration }           from "luxon"
 
 /*  internal dependencies  */
 import SpeechFlowNode, { SpeechFlowChunk } from "./speechflow-node"
 import * as util                           from "./speechflow-util"
 
-/*  audio stream queue element */
+/*  audio stream queue element  */
 type Gender = "male" | "female" | "unknown"
 type AudioQueueElement = {
     type:         "audio-frame",
@@ -50,10 +50,10 @@ export default class SpeechFlowNodeA2AGender extends SpeechFlowNode {
 
         /*  declare node configuration parameters  */
         this.configure({
-            window:          { type: "number", pos: 0, val: 500  },
-            threshold:       { type: "number", pos: 1, val: 0.50 },
-            hysteresis:      { type: "number", pos: 2, val: 0.25 },
-            volumeThreshold: { type: "number", pos: 3, val: -45  }
+            window:          { type: "number", pos: 0, val: 500,  match: (n: number) => n > 0            },
+            threshold:       { type: "number", pos: 1, val: 0.50, match: (n: number) => n >= 0 && n <= 1 },
+            hysteresis:      { type: "number", pos: 2, val: 0.25, match: (n: number) => n >= 0 && n <= 1 },
+            volumeThreshold: { type: "number", pos: 3, val: -45,  match: (n: number) => n <= 0           }
         })
 
         /*  declare node input/output format  */
@@ -114,15 +114,13 @@ export default class SpeechFlowNodeA2AGender extends SpeechFlowNode {
             }) as Transformers.AudioClassificationPipeline
         }
         catch (error) {
+            throw new Error(`failed to initialize classifier pipeline: ${error}`, { cause: error })
+        }
+        finally {
             if (this.progressInterval) {
                 clearInterval(this.progressInterval)
                 this.progressInterval = null
             }
-            throw new Error(`failed to initialize classifier pipeline: ${error}`, { cause: error })
-        }
-        if (this.progressInterval) {
-            clearInterval(this.progressInterval)
-            this.progressInterval = null
         }
         if (this.classifier === null)
             throw new Error("failed to instantiate classifier pipeline")
@@ -136,7 +134,7 @@ export default class SpeechFlowNodeA2AGender extends SpeechFlowNode {
             if (this.closing || this.classifier === null)
                 throw new Error("classifier destroyed during operation")
 
-            /*  check volume level and return "unknown" if too low
+            /*  check volume level and return last detected gender if too low
                 in order to avoid a wrong classification  */
             const audioData = {
                 sampleRate:       sampleRateTarget,
@@ -196,26 +194,29 @@ export default class SpeechFlowNodeA2AGender extends SpeechFlowNode {
                 let pos0 = this.queueAC.position()
                 const posL = this.queueAC.maxPosition()
                 const data = new Float32Array(frameWindowSamples)
-                data.fill(0)
                 let samples = 0
                 let pos = pos0
+                let eof = false
                 while (pos < posL && samples < frameWindowSamples && !this.closing) {
                     const element = this.queueAC.peek(pos)
-                    if (element === undefined || element.type !== "audio-frame")
+                    if (element === undefined)
                         break
-                    if ((samples + element.data.length) <= frameWindowSamples) {
-                        data.set(element.data, samples)
-                        samples += element.data.length
+                    if (element.type !== "audio-frame") {
+                        eof = true
+                        break
                     }
+                    const part = element.data.subarray(0, frameWindowSamples - samples)
+                    data.set(part, samples)
+                    samples += part.length
                     pos++
                 }
-                if (pos0 < pos && samples > frameWindowSamples * 0.75 && !this.closing) {
+                if (pos0 < pos && (eof || samples > frameWindowSamples * 0.75) && !this.closing) {
                     const gender = await classify(data)
                     if (this.closing)
                         return
-                    const posM = pos0 + Math.trunc((pos - pos0) * 0.25)
+                    const posM = eof ? pos : pos0 + Math.max(1, Math.trunc((pos - pos0) * 0.25))
                     while (pos0 < posM && pos0 < posL && !this.closing) {
-                        const element = this.queueAC.peek(pos0)
+                        const element = this.queueAC.peek()
                         if (element === undefined || element.type !== "audio-frame")
                             break
                         element.gender = gender

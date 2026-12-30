@@ -164,6 +164,8 @@ export default class SpeechFlowNodeA2AExpander extends SpeechFlowNode {
                 }
                 if (!Buffer.isBuffer(chunk.payload))
                     callback(new Error("invalid chunk payload type"))
+                else if (chunk.payload.byteLength % 2 !== 0)
+                    callback(new Error("invalid audio buffer size (not 16-bit aligned)"))
                 else if (self.expander === null)
                     callback(new Error("expander not initialized"))
                 else {

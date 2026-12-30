@@ -14,13 +14,13 @@ import { RealTimeVAD }    from "@ericedouard/vad-node-realtime"
 import SpeechFlowNode, { SpeechFlowChunk } from "./speechflow-node"
 import * as util                           from "./speechflow-util"
 
-/*  audio stream queue element */
+/*  audio stream queue element  */
 type AudioQueueElementSegment = {
     data:        Float32Array,
     isSpeech?:   boolean
 }
 type AudioQueueElement = {
-    type:       "audio-frame",
+    type:        "audio-frame",
     chunk:       SpeechFlowChunk,
     segmentIdx:  number,
     segmentData: AudioQueueElementSegment[],
@@ -173,7 +173,7 @@ export default class SpeechFlowNodeA2AVAD extends SpeechFlowNode {
             highWaterMark:      1,
 
             /*  receive audio chunk (writable side of stream)  */
-            write (chunk: SpeechFlowChunk, encoding, callback) {
+            async write (chunk: SpeechFlowChunk, encoding, callback) {
                 if (self.closing) {
                     callback(new Error("stream already destroyed"))
                     return
@@ -200,7 +200,6 @@ export default class SpeechFlowNodeA2AVAD extends SpeechFlowNode {
                         }
                         if ((chunks * chunkSize) < data.length) {
                             const frame = new Float32Array(chunkSize)
-                            frame.fill(0)
                             frame.set(data.slice(chunks * chunkSize))
                             const segment: AudioQueueElementSegment = { data: frame }
                             segmentData.push(segment)
@@ -212,11 +211,12 @@ export default class SpeechFlowNodeA2AVAD extends SpeechFlowNode {
                             segmentIdx: 0, segmentData
                         })
 
-                        /*  push segments through Voice Activity Detection (VAD)  */
-                        if (self.vad && !self.closing) {
+                        /*  push segments sequentially through Voice Activity Detection (VAD)  */
+                        const vad = self.vad
+                        if (vad !== null && !self.closing) {
                             try {
                                 for (const segment of segmentData)
-                                    self.vad.processAudio(segment.data)
+                                    await vad.processAudio(segment.data)
                             }
                             catch (error) {
                                 self.log("error", `VAD processAudio error: ${error}`)
@@ -274,7 +274,7 @@ export default class SpeechFlowNodeA2AVAD extends SpeechFlowNode {
                                 break
                             else if (element.type === "audio-eof") {
                                 this.push(null)
-                                break
+                                return
                             }
                             else if (element.type === "audio-frame"
                                 && element.isSpeech === undefined)
@@ -313,8 +313,7 @@ export default class SpeechFlowNodeA2AVAD extends SpeechFlowNode {
                             return
                         const element = self.queueSend.peek()
                         if (element !== undefined
-                            && element.type === "audio-frame"
-                            && element.isSpeech !== undefined)
+                            && (element.type === "audio-eof" || element.isSpeech !== undefined))
                             flushPendingChunks()
                         else if (!self.closing && !self.activeEventListeners.has(awaitForthcomingChunks)) {
                             self.queue.once("write", awaitForthcomingChunks)
@@ -351,9 +350,7 @@ export default class SpeechFlowNodeA2AVAD extends SpeechFlowNode {
         /*  flush VAD (before closing, as flush triggers callbacks which need active state)  */
         if (this.vad !== null) {
             try {
-                const flushPromise = this.vad.flush()
-                const timeoutPromise = new Promise((resolve) => { setTimeout(resolve, 5000) })
-                await Promise.race([ flushPromise, timeoutPromise ])
+                await Promise.race([ this.vad.flush(), util.sleep(5000) ])
             }
             catch (error) {
                 this.log("warning", `VAD flush error during close: ${error}`)

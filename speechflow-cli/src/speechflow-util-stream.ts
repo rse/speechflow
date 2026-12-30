@@ -12,7 +12,7 @@ import { DateTime, Duration }  from "luxon"
 import * as CBOR               from "cbor2"
 
 /*  internal dependencies  */
-import { SpeechFlowChunk }     from "./speechflow-node"
+import SpeechFlowNode, { SpeechFlowChunk } from "./speechflow-node"
 import * as util               from "./speechflow-util"
 
 /*  create a Duplex/Transform stream which has
@@ -31,9 +31,36 @@ export function createTransformStreamForWritableSide (
         transform (chunk: SpeechFlowChunk, encoding, callback) {
             this.push(chunk.payload)
             callback()
-        },
-        final (callback) {
-            callback()
+        }
+    })
+}
+
+/*  create a Transform stream which converts the text payload of all non-empty chunks  */
+export function createTransformStreamForText (
+    convert: (text: string, chunk: SpeechFlowChunk) => string | Promise<string>
+) {
+    return new Stream.Transform({
+        readableObjectMode: true,
+        writableObjectMode: true,
+        decodeStrings:      false,
+        highWaterMark:      1,
+        transform (chunk: SpeechFlowChunk, encoding, callback) {
+            if (Buffer.isBuffer(chunk.payload))
+                callback(new Error("invalid chunk payload type"))
+            else if (chunk.payload === "") {
+                this.push(chunk)
+                callback()
+            }
+            else {
+                Promise.resolve(chunk.payload).then((text) => convert(text, chunk)).then((payload) => {
+                    const chunkNew = chunk.clone()
+                    chunkNew.payload = payload
+                    this.push(chunkNew)
+                    callback()
+                }).catch((error: unknown) => {
+                    callback(util.ensureError(error))
+                })
+            }
         }
     })
 }
@@ -71,21 +98,72 @@ export function createTransformStreamForReadableSide (
         readableHighWaterMark: 1,
         decodeStrings:         false,
         transform (chunk: Buffer | string, encoding, callback) {
+            const payload = ensureStreamChunk(type, chunk) as Buffer | string
             const timeZero = getTimeZero()
             const start = DateTime.now().diff(timeZero)
             let end = start
             if (type === "audio") {
-                const duration = util.audioBufferDuration(chunk as Buffer,
+                const duration = util.audioBufferDuration(payload as Buffer,
                     sampleRate, bitDepth, channels)
                 end = start.plus(duration * 1000)
             }
-            const payload = ensureStreamChunk(type, chunk) as Buffer | string
             const obj = new SpeechFlowChunk(start, end, "final", type, payload)
             this.push(obj)
             callback()
-        },
-        final (callback) {
-            callback()
+        }
+    })
+}
+
+/*  create a Transform stream which converts text chunks into audio chunks
+    with the help of a text-to-speech operation  */
+export function createTransformStreamForTextToSpeech (
+    node:         SpeechFlowNode,
+    name:         string,
+    isClosing:    () => boolean,
+    textToSpeech: (text: string) => Promise<Buffer>,
+    timeoutMs     = 60 * 1000
+) {
+    return new Stream.Transform({
+        writableObjectMode: true,
+        readableObjectMode: true,
+        decodeStrings:      false,
+        highWaterMark:      1,
+        transform (chunk: SpeechFlowChunk, encoding, callback) {
+            if (isClosing())
+                callback(new Error("stream already destroyed"))
+            else if (Buffer.isBuffer(chunk.payload))
+                callback(new Error("invalid chunk payload type"))
+            else if (chunk.payload.trim() === "")
+                callback()
+            else {
+                const ac = new AbortController()
+                Promise.race([
+                    textToSpeech(chunk.payload),
+                    util.timeout(timeoutMs, "timeout", ac.signal)
+                ]).finally(() => {
+                    ac.abort()
+                }).then((buffer) => {
+                    if (isClosing()) {
+                        callback(new Error("stream destroyed during processing"))
+                        return
+                    }
+                    node.log("info", `${name}: forwarding audio (buffer length: ${buffer.byteLength})`)
+
+                    /*  calculate actual audio duration from PCM buffer size  */
+                    const durationMs = util.audioBufferDuration(buffer,
+                        node.config.audioSampleRate, node.config.audioBitDepth) * 1000
+
+                    /*  create new chunk with recalculated timestamps  */
+                    const chunkNew = chunk.clone()
+                    chunkNew.type         = "audio"
+                    chunkNew.payload      = buffer
+                    chunkNew.timestampEnd = chunkNew.timestampStart.plus(durationMs)
+                    this.push(chunkNew)
+                    callback()
+                }).catch((error: unknown) => {
+                    callback(util.ensureError(error, `${name} processing failed`))
+                })
+            }
         }
     })
 }
@@ -130,6 +208,10 @@ export function streamChunkDecode (_data: Uint8Array) {
     catch (err: unknown) {
         throw util.ensureError(err, "CBOR decoding failed")
     }
+    if ((data.type !== "audio" && data.type !== "text")
+        || (data.kind !== "intermediate" && data.kind !== "final")
+        || !(data.payload instanceof Uint8Array))
+        throw new Error("CBOR decoding failed: invalid chunk structure")
     let payload: Buffer | string
     if (data.type === "audio")
         payload = Buffer.from(data.payload)
@@ -144,6 +226,37 @@ export function streamChunkDecode (_data: Uint8Array) {
         data.meta ? new Map(data.meta) : undefined
     )
     return chunk
+}
+
+/*  create the "final" and "read" methods for a Duplex stream reading from a chunk queue  */
+export function createChunkQueueReader (
+    queue: util.AsyncQueue<SpeechFlowChunk>,
+    mode:  "r" | "w" | "rw",
+    log:   (level: string, msg: string) => void
+) {
+    const reads = new util.PromiseSet<void>()
+    return {
+        async final (callback: (error?: Error | null) => void) {
+            await reads.awaitAll()
+            callback()
+        },
+        read (this: Stream.Duplex) {
+            if (mode === "w") {
+                log("error", "read operation on write-only node")
+                this.push(null)
+                return
+            }
+            if (queue.destroyed)
+                return
+            reads.add(queue.read().then((chunk) => {
+                this.push(chunk, "binary")
+            }).catch((err: Error) => {
+                log("warning", `read on chunk queue operation failed: ${err}`)
+                if (queue.destroyed)
+                    this.push(null)
+            }))
+        }
+    }
 }
 
 /*  utility class for wrapping a custom stream into a regular Transform stream  */
@@ -231,15 +344,42 @@ export class StreamWrapper extends Stream.Transform {
     }
 }
 
+/*  read next chunk from an asynchronous queue and push it onto a Duplex stream
+    (where the queue is provided as null once the node is closing)  */
+export function pushFromQueue (
+    stream:   Stream.Duplex,
+    reads:    util.PromiseSet<void>,
+    getQueue: () => util.AsyncQueue<SpeechFlowChunk | null> | null,
+    log:      (level: string, msg: string) => void
+) {
+    const queue = getQueue()
+    if (queue === null) {
+        stream.push(null)
+        return
+    }
+    reads.add(queue.read().then((chunk) => {
+        if (getQueue() === null)
+            stream.push(null)
+        else if (chunk === null) {
+            log("info", "received EOF signal")
+            stream.push(null)
+        }
+        else {
+            log("debug", `received data (${chunk.payload.length} bytes)`)
+            stream.push(chunk)
+        }
+    }).catch((error: unknown) => {
+        if (getQueue() !== null)
+            log("error", `queue read error: ${util.ensureError(error).message}`)
+    }))
+}
+
 /*  helper function for destruction of a stream  */
 export async function destroyStream (
     stream: Stream.Readable | Stream.Writable | Stream.Duplex | Stream.Transform
 ) {
     /*  signal the end for a writable stream  */
-    if ((  stream instanceof Stream.Duplex
-        || stream instanceof Stream.Transform
-        || stream instanceof Stream.Writable )
-        && (!stream.writableEnded && !stream.destroyed)) {
+    if (stream instanceof Stream.Writable && !stream.writableEnded && !stream.destroyed) {
         const ac = new AbortController()
         await Promise.race([
             new Promise<void>((resolve) => {

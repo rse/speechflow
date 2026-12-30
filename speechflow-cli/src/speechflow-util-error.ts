@@ -39,16 +39,16 @@ function runFinally (onfinally?: () => void) {
 }
 
 /*  helper type for ensuring T contains no Promise  */
-type runNoPromise<T> =
+type NoPromise<T> =
     [ T ] extends [ Promise<any> ] ? never : T
 
 /*  run a synchronous or asynchronous action  */
-export function run<T, X extends runNoPromise<T> | never> (
+export function run<T, X extends NoPromise<T> | never> (
     action:      () => X,
     oncatch?:    (error: Error) => X | never,
     onfinally?:  () => void
 ): X
-export function run<T, X extends runNoPromise<T> | never> (
+export function run<T, X extends NoPromise<T> | never> (
     description: string,
     action:      () => X,
     oncatch?:    (error: Error) => X | never,
@@ -135,14 +135,14 @@ export function run<T> (
     }
 }
 
-/*  run a synchronous or asynchronous action  */
+/*  wrap a synchronous or asynchronous action into a function for running it later  */
 /* eslint @typescript-eslint/unified-signatures: off */
-export function runner<T, X extends runNoPromise<T> | never, F extends (...args: any[]) => X> (
+export function runner<T, X extends NoPromise<T> | never, F extends (...args: any[]) => X> (
     action:      F,
     oncatch?:    (error: Error) => X | never,
     onfinally?:  () => void
 ): F
-export function runner<T, X extends runNoPromise<T> | never, F extends (...args: any[]) => X> (
+export function runner<T, X extends NoPromise<T> | never, F extends (...args: any[]) => X> (
     description: string,
     action:      F,
     oncatch?:    (error: Error) => X | never,

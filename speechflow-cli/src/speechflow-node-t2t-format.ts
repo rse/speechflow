@@ -4,15 +4,12 @@
 **  Licensed under GPL 3.0 <https://spdx.org/licenses/GPL-3.0-only>
 */
 
-/*  standard dependencies  */
-import Stream   from "node:stream"
-
 /*  external dependencies  */
 import wrapText from "wrap-text"
 
 /*  internal dependencies  */
-import SpeechFlowNode, { SpeechFlowChunk } from "./speechflow-node"
-import * as util                           from "./speechflow-util"
+import SpeechFlowNode from "./speechflow-node"
+import * as util      from "./speechflow-util"
 
 /*  SpeechFlow node for text-to-text formatting  */
 export default class SpeechFlowNodeT2TFormat extends SpeechFlowNode {
@@ -43,30 +40,7 @@ export default class SpeechFlowNodeT2TFormat extends SpeechFlowNode {
         }
 
         /*  establish a transform stream and connect it to text formatting  */
-        this.stream = new Stream.Transform({
-            readableObjectMode: true,
-            writableObjectMode: true,
-            decodeStrings:      false,
-            highWaterMark:      1,
-            transform (chunk: SpeechFlowChunk, encoding, callback) {
-                if (Buffer.isBuffer(chunk.payload))
-                    callback(new Error("invalid chunk payload type"))
-                else if (chunk.payload === "") {
-                    this.push(chunk)
-                    callback()
-                }
-                else {
-                    const payload = format(chunk.payload)
-                    const chunkNew = chunk.clone()
-                    chunkNew.payload = payload
-                    this.push(chunkNew)
-                    callback()
-                }
-            },
-            final (callback) {
-                callback()
-            }
-        })
+        this.stream = util.createTransformStreamForText(format)
     }
 
     /*  close node  */

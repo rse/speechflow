@@ -26,7 +26,6 @@ export class NodeGraph {
     /*  internal state  */
     private graphNodes                    = new Set<SpeechFlowNode>()
     private activeNodes                   = new Set<SpeechFlowNode>()
-    private finishEvents                  = new EventEmitter()
     private timeZero:     DateTime | null = null
     private shuttingDown                  = false
 
@@ -125,31 +124,26 @@ export class NodeGraph {
 
     /*  graph establishment: PASS 2: prune connections of nodes  */
     async pruneConnections () {
+        /*  prune unnecessary links  */
         for (const node of this.graphNodes) {
-            /*  determine connections  */
-            let connectionsIn  = Array.from(node.connectionsIn)
-            let connectionsOut = Array.from(node.connectionsOut)
+            if (node.input === "none")
+                Array.from(node.connectionsIn).forEach((other) => { other.disconnect(node) })
+            if (node.output === "none")
+                Array.from(node.connectionsOut).forEach((other) => { node.disconnect(other) })
+        }
 
+        /*  check remaining links  */
+        for (const node of this.graphNodes) {
             /*  ensure necessary incoming links  */
-            if (node.input !== "none" && connectionsIn.length === 0)
+            if (node.input !== "none" && node.connectionsIn.size === 0)
                 throw new Error(`node <${node.id}> requires input but has no input nodes connected`)
 
-            /*  prune unnecessary incoming links  */
-            if (node.input === "none" && connectionsIn.length > 0)
-                connectionsIn.forEach((other) => { other.disconnect(node) })
-
             /*  ensure necessary outgoing links  */
-            if (node.output !== "none" && connectionsOut.length === 0)
+            if (node.output !== "none" && node.connectionsOut.size === 0)
                 throw new Error(`node <${node.id}> requires output but has no output nodes connected`)
 
-            /*  prune unnecessary outgoing links  */
-            if (node.output === "none" && connectionsOut.length > 0)
-                connectionsOut.forEach((other) => { node.disconnect(other) })
-
             /*  check for payload compatibility  */
-            connectionsIn  = Array.from(node.connectionsIn)
-            connectionsOut = Array.from(node.connectionsOut)
-            for (const other of connectionsOut)
+            for (const other of node.connectionsOut)
                 if (other.input !== node.output)
                     throw new Error(`${node.output} output node <${node.id}> cannot be ` +
                         `connected to ${other.input} input node <${other.id}> (payload is incompatible)`)
@@ -191,14 +185,12 @@ export class NodeGraph {
             /*  open node  */
             this.cli.log("info", `open node <${node.id}>`)
             node.setTimeZero(this.timeZero)
-            const ac = new AbortController()
-            await Promise.race([
-                node.open(),
-                util.timeout(30 * 1000, "timeout", ac.signal)
-            ]).finally(() => {
-                ac.abort()
-            }).catch((err: Error) => {
+            await util.withTimeout(node.open(), 30 * 1000).catch(async (err: Error) => {
                 this.cli.log("error", `<${node.id}>: failed to open node <${node.id}>: ${err.message}`)
+
+                /*  close and dispose all (opened or partially opened) nodes again  */
+                await this.closeNodes()
+                await this.disposeNodes()
                 throw new Error(`failed to open node <${node.id}>: ${err.message}`)
             })
         }
@@ -226,8 +218,6 @@ export class NodeGraph {
 
     /*  graph establishment: PASS 6: track stream finishing  */
     trackFinishing (args: CLIOptions, api: APIServer): void {
-        this.finishEvents.removeAllListeners()
-        this.finishEvents.setMaxListeners(this.graphNodes.size + 10)
         for (const node of this.graphNodes) {
             if (node.stream === null)
                 throw new Error(`stream of node <${node.id}> still not initialized`)
@@ -243,9 +233,9 @@ export class NodeGraph {
                     const duration = this.timeZero !== null ? timeFinished.diff(this.timeZero) : null
                     this.cli.log("info", "**** everything finished -- stream processing in SpeechFlow graph stops " +
                         `(total duration: ${duration?.toFormat("hh:mm:ss.SSS") ?? "unknown"}) ****`)
-                    this.finishEvents.emit("finished")
                     this.shutdown("finished", args, api).catch((err: Error) => {
                         this.cli.log("error", `failed to shutdown: ${err.message}`)
+                        process.exit(1)
                     })
                 }
             }
@@ -299,16 +289,10 @@ export class NodeGraph {
             const stream = node.stream
             if ((stream instanceof Stream.Writable || stream instanceof Stream.Duplex)
                 && (!stream.writableEnded && !stream.destroyed)) {
-                const ac = new AbortController()
                 drainPromises.push(
-                    Promise.race([
-                        new Promise<void>((resolve) => {
-                            stream.end(() => { resolve() })
-                        }),
-                        util.timeout(5000, "timeout", ac.signal)
-                    ]).finally(() => {
-                        ac.abort()
-                    }).catch(() => {
+                    util.withTimeout(new Promise<void>((resolve) => {
+                        stream.end(() => { resolve() })
+                    }), 5000).catch(() => {
                         /*  ignore timeout -- stream will be destroyed later  */
                     })
                 )
@@ -349,13 +333,7 @@ export class NodeGraph {
     async closeNodes (): Promise<void> {
         for (const node of this.graphNodes) {
             this.cli.log("info", `close node <${node.id}>`)
-            const ac = new AbortController()
-            await Promise.race([
-                node.close(),
-                util.timeout(10 * 1000, "timeout", ac.signal)
-            ]).finally(() => {
-                ac.abort()
-            }).catch((err: Error) => {
+            await util.withTimeout(node.close(), 10 * 1000).catch((err: Error) => {
                 this.cli.log("warning", `node <${node.id}> failed to close: ${err.message}`)
             })
         }
@@ -365,13 +343,7 @@ export class NodeGraph {
     async disposeNodes (): Promise<void> {
         await Promise.all(Array.from(this.graphNodes).map((node) => {
             this.cli.log("info", `dispose node <${node.id}>`)
-            const ac = new AbortController()
-            return Promise.race([
-                node.dispose(),
-                util.timeout(10 * 1000, "timeout", ac.signal)
-            ]).finally(() => {
-                ac.abort()
-            }).catch((err: Error) => {
+            return util.withTimeout(node.dispose(), 10 * 1000).catch((err: Error) => {
                 this.cli.log("warning", `node <${node.id}> failed to dispose: ${err.message}`)
             })
         }))
@@ -461,9 +433,6 @@ export class NodeGraph {
         await this.disposeNodes()
         this.disconnectNodes()
         this.destroyNodes()
-
-        /*  clear event emitters  */
-        this.finishEvents.removeAllListeners()
 
         /*  clear active nodes  */
         this.activeNodes.clear()

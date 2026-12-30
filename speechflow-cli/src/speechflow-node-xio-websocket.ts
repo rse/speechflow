@@ -104,6 +104,10 @@ export default class SpeechFlowNodeXIOWebSocket extends SpeechFlowNode {
                         buffer = Buffer.concat(data)
                     try {
                         const chunk = util.streamChunkDecode(buffer)
+                        if (chunk.type !== this.params.type) {
+                            this.log("warning", `received chunk is not of ${this.params.type} type`)
+                            return
+                        }
                         this.chunkQueue?.write(chunk)
                     }
                     catch (_err: unknown) {
@@ -114,8 +118,15 @@ export default class SpeechFlowNodeXIOWebSocket extends SpeechFlowNode {
             this.server.on("error", (error) => {
                 this.log("error", `error of some connection on URL ${this.params.listen}: ${error.message}`)
             })
+
+            /*  await server startup  */
+            await new Promise<void>((resolve, reject) => {
+                this.server!.once("listening", () => { resolve() })
+                this.server!.once("error", (error) => { reject(error) })
+            })
+
+            /*  provide Duplex stream and internally attach to WebSocket connections  */
             const self = this
-            const reads = new util.PromiseSet<void>()
             this.stream = new Stream.Duplex({
                 writableObjectMode: true,
                 readableObjectMode: true,
@@ -126,8 +137,10 @@ export default class SpeechFlowNodeXIOWebSocket extends SpeechFlowNode {
                         callback(new Error("write operation on read-only node"))
                     else if (chunk.type !== self.params.type)
                         callback(new Error(`written chunk is not of ${self.params.type} type`))
-                    else if (websockets.size === 0)
-                        callback(new Error("still no WebSocket connections available"))
+                    else if (websockets.size === 0) {
+                        self.log("warning", "still no WebSocket connections available -- dropping chunk")
+                        callback()
+                    }
                     else {
                         const data = util.streamChunkEncode(chunk)
                         const sends:   Promise<void>[] = []
@@ -144,50 +157,25 @@ export default class SpeechFlowNodeXIOWebSocket extends SpeechFlowNode {
                             }))
                         }
                         Promise.allSettled(sends).then((results) => {
-                            let lastError: Error | null = null
                             for (let i = 0; i < results.length; i++) {
                                 if (results[i].status === "rejected") {
                                     const error = util.ensureError((results[i] as PromiseRejectedResult).reason)
                                     self.log("warning", `failed to send to WebSocket client: ${error.message}`)
                                     websockets.delete(clients[i])
                                     clients[i].terminate()
-                                    lastError = error
                                 }
                             }
                             const failures = results.filter((r) => r.status === "rejected").length
                             if (failures > 0 && failures < results.length)
                                 self.log("warning", "partial broadcast failure: " +
                                     `${failures} of ${results.length} WebSocket clients failed`)
-                            if (lastError !== null && failures === results.length)
-                                callback(lastError)
-                            else
-                                callback()
+                            callback()
                         }).catch((err: Error) => {
                             callback(err)
                         })
                     }
                 },
-                async final (callback) {
-                    await reads.awaitAll()
-                    callback()
-                },
-                read (size: number) {
-                    if (self.params.mode === "w") {
-                        self.log("error", "read operation on write-only node")
-                        this.push(null)
-                        return
-                    }
-                    if (self.chunkQueue === null)
-                        return
-                    const queue = self.chunkQueue
-                    reads.add(queue.read().then((chunk) => {
-                        this.push(chunk, "binary")
-                    }).catch((err: Error) => {
-                        self.log("warning", `read on chunk queue operation failed: ${err}`)
-                        if (queue.destroyed)
-                            this.push(null)
-                    }))
-                }
+                ...util.createChunkQueueReader(self.chunkQueue!, self.params.mode, (level, msg) => { self.log(level, msg) })
             })
         }
         else if (this.params.connect !== "") {
@@ -226,6 +214,10 @@ export default class SpeechFlowNodeXIOWebSocket extends SpeechFlowNode {
                 const buffer = Buffer.from(ev.data)
                 try {
                     const chunk = util.streamChunkDecode(buffer)
+                    if (chunk.type !== this.params.type) {
+                        this.log("warning", `received chunk is not of ${this.params.type} type`)
+                        return
+                    }
                     this.chunkQueue?.write(chunk)
                 }
                 catch (_err: unknown) {
@@ -234,7 +226,6 @@ export default class SpeechFlowNodeXIOWebSocket extends SpeechFlowNode {
             })
             this.client.binaryType = "arraybuffer"
             const self = this
-            const reads = new util.PromiseSet<void>()
             this.stream = new Stream.Duplex({
                 writableObjectMode: true,
                 readableObjectMode: true,
@@ -245,35 +236,17 @@ export default class SpeechFlowNodeXIOWebSocket extends SpeechFlowNode {
                         callback(new Error("write operation on read-only node"))
                     else if (chunk.type !== self.params.type)
                         callback(new Error(`written chunk is not of ${self.params.type} type`))
-                    else if (self.client!.readyState !== ReconnWebSocket.OPEN)
-                        callback(new Error("still no WebSocket connection available"))
+                    else if (self.client!.readyState !== ReconnWebSocket.OPEN) {
+                        self.log("warning", "still no WebSocket connection available -- dropping chunk")
+                        callback()
+                    }
                     else {
                         const data = util.streamChunkEncode(chunk)
                         self.client!.send(data)
                         callback()
                     }
                 },
-                async final (callback) {
-                    await reads.awaitAll()
-                    callback()
-                },
-                read (size: number) {
-                    if (self.params.mode === "w") {
-                        self.log("error", "read operation on write-only node")
-                        this.push(null)
-                        return
-                    }
-                    if (self.chunkQueue === null)
-                        return
-                    const queue = self.chunkQueue
-                    reads.add(queue.read().then((chunk) => {
-                        this.push(chunk, "binary")
-                    }).catch((err: Error) => {
-                        self.log("warning", `read on chunk queue operation failed: ${err}`)
-                        if (queue.destroyed)
-                            this.push(null)
-                    }))
-                }
+                ...util.createChunkQueueReader(self.chunkQueue!, self.params.mode, (level, msg) => { self.log(level, msg) })
             })
         }
     }

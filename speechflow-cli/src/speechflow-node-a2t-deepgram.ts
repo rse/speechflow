@@ -36,6 +36,7 @@ export default class SpeechFlowNodeA2TDeepgram extends SpeechFlowNode {
     private opening                                                            = false
     private openReject:        ((error: Error) => void)                 | null = null
     private lastChunk:         SpeechFlowChunk                          | null = null
+    private switching:         Promise<void>                                   = Promise.resolve()
 
     /*  construct node  */
     constructor (id: string, cfg: { [ id: string ]: any }, opts: { [ id: string ]: any }, args: any[]) {
@@ -72,7 +73,10 @@ export default class SpeechFlowNodeA2TDeepgram extends SpeechFlowNode {
                 if (typeof params[1] !== "boolean")
                     throw new TypeError("deepgram: invalid suspended argument in external request")
                 const suspended = params[1]
-                await this.setSuspended(suspended)
+
+                /*  serialize the switching operations of overlapping requests  */
+                this.switching = this.switching.catch(() => {}).then(() => this.setSuspended(suspended))
+                await this.switching
                 this.sendResponse([ "deepgram", "suspended", suspended ])
             }
             else
@@ -120,6 +124,9 @@ export default class SpeechFlowNodeA2TDeepgram extends SpeechFlowNode {
         else {
             /*  going unsuspended -- re-establish Deepgram API connection  */
             await this.openConnection()
+
+            /*  rebase timestamps, as Deepgram restarts at zero for each connection  */
+            this.timeZeroOffset = DateTime.now().diff(this.timeZero)
             this.suspended = false
         }
     }
@@ -160,14 +167,15 @@ export default class SpeechFlowNodeA2TDeepgram extends SpeechFlowNode {
         const language = this.params.language as string
         const keywords = this.params.keywords as string
         if (model.match(/^nova-2/) && language !== "en")
-            options.language = this.params.language
+            options.language = language
         else if (model.match(/^nova-3/) && language !== "en")
             options.language = "multi"
         else
             options.language = "en"
-        if (keywords !== "") {
+        const terms = keywords.split(/[\s,]+/).filter((term) => term !== "")
+        if (terms.length > 0) {
             if (model.match(/^nova-2/))
-                options.keywords = keywords.split(/(?:\s+|\s*,\s*)/).map((kw) => {
+                options.keywords = terms.map((kw) => {
                     let boost = 2
                     if (kw.startsWith("-")) {
                         kw = kw.slice(1)
@@ -176,7 +184,7 @@ export default class SpeechFlowNodeA2TDeepgram extends SpeechFlowNode {
                     return `${kw}:${boost}`
                 })
             else if (model.match(/^nova-3/))
-                options.keyterm = keywords.split(/(?:\s+|\s*,\s*)/).join(" ")
+                options.keyterm = terms
         }
 
         /*  connect to Deepgram API  */
@@ -208,11 +216,7 @@ export default class SpeechFlowNodeA2TDeepgram extends SpeechFlowNode {
                         `"${text}"`)
                     const start = Duration.fromMillis(data.start * 1000).plus(this.timeZeroOffset)
                     const end   = start.plus({ seconds: data.duration })
-                    const metas = this.metastore.fetch(start, end)
-                    const meta = metas.toReversed().reduce((prev: Map<string, any>, curr: Map<string, any>) => {
-                        curr.forEach((val, key) => { prev.set(key, val) })
-                        return prev
-                    }, new Map<string, any>())
+                    const meta = util.fetchMeta(this.metastore, start, end)
                     this.metastore.prune(start)
                     meta.set("words", words.map((word) => {
                         const wordStart = Duration.fromMillis(word.start * 1000).plus(this.timeZeroOffset)
@@ -277,7 +281,7 @@ export default class SpeechFlowNodeA2TDeepgram extends SpeechFlowNode {
         this.opening = true
         let opened = false
         try {
-            await new Promise((resolve, reject) => {
+            await new Promise<void>((resolve, reject) => {
                 this.openReject = reject
                 this.connectionTimeout = setTimeout(() => {
                     if (this.connectionTimeout !== null) {
@@ -288,7 +292,7 @@ export default class SpeechFlowNodeA2TDeepgram extends SpeechFlowNode {
                 this.dg!.waitForOpen().then(() => {
                     this.log("info", "connection open")
                     clearConnectionTimeout()
-                    resolve(true)
+                    resolve()
                 }).catch((error: unknown) => {
                     clearConnectionTimeout()
                     reject(util.ensureError(error, "failed to open Deepgram connection"))
@@ -422,8 +426,21 @@ export default class SpeechFlowNodeA2TDeepgram extends SpeechFlowNode {
                     return
                 }
 
-                /*  close Deepgram API  */
-                await self.closeConnection()
+                /*  signal end-of-audio to Deepgram API and await its remaining results
+                    (with safety timeout) before closing the connection, or directly
+                    signal EOF if suspended, as no close event will arrive then  */
+                if (self.dg !== null) {
+                    try {
+                        self.dg.sendCloseStream({ type: "CloseStream" })
+                        await reads.awaitAll(5000)
+                    }
+                    catch (error) {
+                        self.log("warning", `failed to flush Deepgram connection: ${error}`)
+                    }
+                    await self.closeConnection()
+                }
+                else
+                    self.queue?.write(null)
 
                 /*  await all read operations  */
                 await reads.awaitAll()
@@ -432,27 +449,8 @@ export default class SpeechFlowNodeA2TDeepgram extends SpeechFlowNode {
                 callback()
             },
             read (size) {
-                if (self.closing || self.queue === null) {
-                    this.push(null)
-                    return
-                }
-                reads.add(self.queue.read().then((chunk) => {
-                    if (self.closing || self.queue === null) {
-                        this.push(null)
-                        return
-                    }
-                    if (chunk === null) {
-                        self.log("info", "received EOF signal")
-                        this.push(null)
-                    }
-                    else {
-                        self.log("debug", `received data (${chunk.payload.length} bytes)`)
-                        this.push(chunk)
-                    }
-                }).catch((error: unknown) => {
-                    if (!self.closing && self.queue !== null)
-                        self.log("error", `queue read error: ${util.ensureError(error).message}`)
-                }))
+                util.pushFromQueue(this, reads, () => self.closing ? null : self.queue,
+                    (level, msg) => self.log(level, msg))
             }
         })
     }

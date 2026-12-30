@@ -8,7 +8,6 @@
 import Stream from "node:stream"
 
 /*  external dependencies  */
-import OpenAI                 from "openai"
 import { DateTime, Duration } from "luxon"
 import SpeexResampler         from "speex-resampler"
 import ws                     from "ws"
@@ -23,7 +22,6 @@ export default class SpeechFlowNodeA2TOpenAI extends SpeechFlowNode {
     public static name = "a2t-openai"
 
     /*  internal state  */
-    private openai:            OpenAI                                    | null = null
     private ws:                ws.WebSocket                              | null = null
     private queue:             util.AsyncQueue<SpeechFlowChunk | null>   | null = null
     private resampler:         SpeexResampler                            | null = null
@@ -72,16 +70,9 @@ export default class SpeechFlowNodeA2TOpenAI extends SpeechFlowNode {
         /*  create a store for the meta information  */
         const metastore = new util.TimeStore<Map<string, any>>()
 
-        /*  establish resampler from our standard audio sample rate (48Khz)
-            to OpenAI's maximum 24Khz input sample rate  */
+        /*  establish resampler from our standard audio sample rate (48kHz)
+            to OpenAI's maximum 24kHz input sample rate  */
         this.resampler = new SpeexResampler(1, this.config.audioSampleRate, 24000, 7)
-
-        /*  instantiate OpenAI API  */
-        this.openai = new OpenAI({
-            baseURL: this.params.api,
-            apiKey:  this.params.key,
-            dangerouslyAllowBrowser: true
-        })
 
         /*  open the WebSocket connection for streaming  */
         const url = `${this.params.api.replace(/^http/, "ws")}/realtime?intent=transcription`
@@ -96,7 +87,7 @@ export default class SpeechFlowNodeA2TOpenAI extends SpeechFlowNode {
         }
 
         /*  wait for OpenAI API to be available  */
-        await new Promise((resolve, reject) => {
+        await new Promise<void>((resolve, reject) => {
             this.connectionTimeout = setTimeout(() => {
                 if (this.connectionTimeout !== null) {
                     this.connectionTimeout = null
@@ -109,7 +100,7 @@ export default class SpeechFlowNodeA2TOpenAI extends SpeechFlowNode {
                     clearTimeout(this.connectionTimeout)
                     this.connectionTimeout = null
                 }
-                resolve(true)
+                resolve()
             })
             this.ws!.once("error", (err) => {
                 if (this.connectionTimeout !== null) {
@@ -160,15 +151,6 @@ export default class SpeechFlowNodeA2TOpenAI extends SpeechFlowNode {
         /*  track speech timing by item_id (OpenAI provides timestamps via VAD events)  */
         const speechTiming = new Map<string, { startMs: number, endMs: number }>()
 
-        /*  helper function for aggregating meta information  */
-        const aggregateMeta = (start: Duration, end: Duration): Map<string, any> => {
-            const metas = metastore.fetch(start, end)
-            return metas.toReversed().reduce((prev: Map<string, any>, curr: Map<string, any>) => {
-                curr.forEach((val, key) => { prev.set(key, val) })
-                return prev
-            }, new Map<string, any>())
-        }
-
         /*  remember opening time to receive time zero offset  */
         this.timeOpen = DateTime.now()
 
@@ -205,7 +187,7 @@ export default class SpeechFlowNodeA2TOpenAI extends SpeechFlowNode {
                         const start  = timing !== undefined ? Duration.fromMillis(timing.startMs) : DateTime.now().diff(this.timeOpen!)
                         const end    = timing !== undefined ? Duration.fromMillis(timing.endMs)   : start
                         const chunk  = new SpeechFlowChunk(start, end, "intermediate", "text", text)
-                        chunk.meta = aggregateMeta(start, end)
+                        chunk.meta = util.fetchMeta(metastore, start, end)
                         this.queue.write(chunk)
                     }
                     break
@@ -218,12 +200,20 @@ export default class SpeechFlowNodeA2TOpenAI extends SpeechFlowNode {
                         const start  = timing !== undefined ? Duration.fromMillis(timing.startMs) : DateTime.now().diff(this.timeOpen!)
                         const end    = timing !== undefined ? Duration.fromMillis(timing.endMs)   : start
                         const chunk  = new SpeechFlowChunk(start, end, "final", "text", text)
-                        chunk.meta = aggregateMeta(start, end)
+                        chunk.meta = util.fetchMeta(metastore, start, end)
                         metastore.prune(start)
                         speechTiming.delete(itemId)
                         textByItem.delete(itemId)
                         this.queue.write(chunk)
                     }
+                    break
+                }
+                case "conversation.item.input_audio_transcription.failed": {
+                    const itemId = ev.item_id as string
+                    const error  = ev.error as { message?: string } | undefined
+                    this.log("warning", `transcription failed: ${error?.message ?? "unknown error"}`)
+                    speechTiming.delete(itemId)
+                    textByItem.delete(itemId)
                     break
                 }
                 case "input_audio_buffer.speech_started": {
@@ -300,8 +290,25 @@ export default class SpeechFlowNodeA2TOpenAI extends SpeechFlowNode {
                     return
                 }
                 try {
-                    sendMessage({ type: "input_audio_buffer.commit" })
-                    self.ws?.close()
+                    /*  commit remaining audio and await outstanding transcriptions (with safety timeout)  */
+                    const socket = self.ws
+                    const done = /"type"\s*:\s*"(?:conversation\.item\.input_audio_transcription\.(?:completed|failed)|error)"/
+                    await new Promise<void>((resolve) => {
+                        const timeout = setTimeout(resolve, 5000)
+                        const finish = () => {
+                            clearTimeout(timeout)
+                            resolve()
+                        }
+                        socket.on("message", (data) => {
+                            if (textByItem.size === 0 && done.test(data.toString()))
+                                finish()
+                        })
+                        socket.once("close", finish)
+                        sendMessage({ type: "input_audio_buffer.commit" })
+                    })
+
+                    /*  close connection  */
+                    socket.close()
                     await new Promise<void>((resolve) => {
                         const timeout = setTimeout(() => { resolve() }, 5000)
                         self.ws?.once("close", () => {
@@ -321,27 +328,8 @@ export default class SpeechFlowNodeA2TOpenAI extends SpeechFlowNode {
                 callback()
             },
             read (size) {
-                if (self.closing || self.queue === null) {
-                    this.push(null)
-                    return
-                }
-                reads.add(self.queue.read().then((chunk) => {
-                    if (self.closing || self.queue === null) {
-                        this.push(null)
-                        return
-                    }
-                    if (chunk === null) {
-                        self.log("info", "received EOF signal")
-                        this.push(null)
-                    }
-                    else {
-                        self.log("debug", `received data (${chunk.payload.length} bytes)`)
-                        this.push(chunk)
-                    }
-                }).catch((error: unknown) => {
-                    if (!self.closing && self.queue !== null)
-                        self.log("error", `queue read error: ${util.ensureError(error).message}`)
-                }))
+                util.pushFromQueue(this, reads, () => self.closing ? null : self.queue,
+                    (level, msg) => self.log(level, msg))
             }
         })
     }
@@ -372,11 +360,10 @@ export default class SpeechFlowNodeA2TOpenAI extends SpeechFlowNode {
         /*  close OpenAI connection  */
         if (this.ws !== null) {
             this.ws.removeAllListeners()
+            this.ws.on("error", () => { /*  ignored, as closing during connecting emits an error  */ })
             this.ws.close()
             this.ws = null
         }
-        if (this.openai !== null)
-            this.openai = null
 
         /*  close resampler  */
         if (this.resampler !== null) {

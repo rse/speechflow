@@ -7,7 +7,7 @@
 /*  standard dependencies  */
 import Stream               from "node:stream"
 import { Worker }           from "node:worker_threads"
-import { resolve }          from "node:path"
+import path                 from "node:path"
 
 /*  internal dependencies  */
 import SpeechFlowNode, { SpeechFlowChunk } from "./speechflow-node"
@@ -40,14 +40,18 @@ export default class SpeechFlowNodeA2ARNNoise extends SpeechFlowNode {
         /*  clear destruction flag  */
         this.closing = false
 
+        /*  validate sample rate compatibility  */
+        if (this.config.audioSampleRate !== 48000)
+            throw new Error(`RNNoise node requires 48KHz sample rate, got ${this.config.audioSampleRate}Hz`)
+
         /*  initialize worker  */
-        this.worker = new Worker(resolve(__dirname, "speechflow-node-a2a-rnnoise-wt.js"))
+        this.worker = new Worker(path.resolve(__dirname, "speechflow-node-a2a-rnnoise-wt.js"))
         this.worker.on("error", (err) => {
             this.log("error", `RNNoise worker thread error: ${err}`)
             this.stream?.emit("error", err)
         })
         this.worker.on("exit", (code) => {
-            if (code !== 0)
+            if (code !== 0 && !this.closing)
                 this.log("error", `RNNoise worker thread exited with error code ${code}`)
             else
                 this.log("info", `RNNoise worker thread exited with regular code ${code}`)

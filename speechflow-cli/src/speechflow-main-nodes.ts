@@ -21,7 +21,7 @@ export class NodeRegistry {
         private cli: CLIio
     ) {}
 
-    /*  node internal and external SpeechFlow nodes  */
+    /*  load internal and external SpeechFlow nodes  */
     async load () {
         /*  load internal SpeechFlow nodes  */
         const pkgsI = await glob("speechflow-node-*-*.js", {

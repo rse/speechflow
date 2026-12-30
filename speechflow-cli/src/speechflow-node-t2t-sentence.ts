@@ -23,6 +23,9 @@ type TextQueueElement = {
     type:      "text-eof"
 }
 
+/*  word-level timing information (provided by speech-to-text nodes)  */
+type WordTiming = { word: string, start: Duration, end: Duration }
+
 /*  SpeechFlow node for sentence splitting  */
 export default class SpeechFlowNodeT2TSentence extends SpeechFlowNode {
     /*  declare official node name  */
@@ -85,7 +88,7 @@ export default class SpeechFlowNodeT2TSentence extends SpeechFlowNode {
             /*  return what follows the punctuation mark
                 (also skip over optional closing quotes/parentheses/brackets)  */
             const after = text.substring(i + 1)
-            const m = after.match(/^(["\u201D\u2019)\]]*)\s+([\s\S]+)$/)
+            const m = after.match(/^(["\u201D\u2019)\]]*)\s+(\S[\s\S]*)$/)
             if (m !== null)
                 return { sentence: text.substring(0, i + 1 + m[1].length), rest: m[2] }
 
@@ -119,10 +122,39 @@ export default class SpeechFlowNodeT2TSentence extends SpeechFlowNode {
             return `${s1}${s2}`
     }
 
+    /*  distribute word-level timing information onto the two chunks of a split payload  */
+    private splitWords (chunk1: SpeechFlowChunk, chunk2: SpeechFlowChunk, payload: string, boundary: number) {
+        const words: WordTiming[] | undefined = chunk1.meta.get("words")
+        if (words === undefined)
+            return
+        let count = 0
+        let pos   = 0
+        for (const { word } of words) {
+            const found = payload.indexOf(word, pos)
+            if (found >= boundary)
+                break
+            if (found !== -1)
+                pos = found + word.length
+            count++
+        }
+        chunk1.meta.set("words", words.slice(0, count))
+        chunk2.meta.set("words", words.slice(count))
+    }
+
     /*  open node  */
     async open () {
         /*  clear destruction flag  */
         this.closing = false
+
+        /*  mark current text frame as complete and advance to the next element  */
+        const completeFrame = (element: Extract<TextQueueElement, { type: "text-frame" }>) => {
+            element.complete = true
+            const position = this.queueSplit.position()
+            this.queue.silently(() =>
+                this.queueSplit.silently(() => { this.queueSplit.walk(+1) }))
+            if (position < this.queue.elements.length)
+                this.queueSplit.touch(position)
+        }
 
         /*  work off queued text frames (inner processing)  */
         const workOffQueueInner = (): boolean => {
@@ -165,6 +197,7 @@ export default class SpeechFlowNodeT2TSentence extends SpeechFlowNode {
                             chunk.timestampEnd    = chunk2.timestampStart
                             chunk.payload  = sentence
                             chunk2.payload = rest
+                            this.splitWords(chunk, chunk2, payload, sentence.length)
                             element.complete = true
                             this.queue.silently(() => { this.queueSplit.touch() })
                             this.queueSplit.walk(+1)
@@ -172,16 +205,7 @@ export default class SpeechFlowNodeT2TSentence extends SpeechFlowNode {
                         }
                         else {
                             /*  contains just the sentence  */
-                            element.complete = true
-                            const position = this.queue.silently(() =>
-                                this.queueSplit.silently(() => {
-                                    const pos = this.queueSplit.position()
-                                    this.queueSplit.walk(+1)
-                                    return pos
-                                })
-                            )
-                            if (position < this.queue.elements.length)
-                                this.queueSplit.touch(position)
+                            completeFrame(element)
                         }
                     }
                     else {
@@ -206,6 +230,10 @@ export default class SpeechFlowNodeT2TSentence extends SpeechFlowNode {
                                 element2.chunk.timestampStart = element.chunk.timestampStart
                                 element2.chunk.payload = this.concatPayload(element.chunk.payload as string,
                                     element2.chunk.payload as string)
+                                const words: WordTiming[] = element.chunk.meta.get("words") ?? []
+                                if (words.length > 0)
+                                    element2.chunk.meta.set("words",
+                                        [ ...words, ...(element2.chunk.meta.get("words") ?? []) ])
 
                                 /*  remove current element and touch now current element  */
                                 this.queue.silently(() => { this.queueSplit.delete() })
@@ -216,16 +244,7 @@ export default class SpeechFlowNodeT2TSentence extends SpeechFlowNode {
                                     check timeout to flush incomplete sentence fragment  */
                                 if (this.lastChunkTime > 0
                                     && (Date.now() - this.lastChunkTime) >= (this.params.timeout as number)) {
-                                    element.complete = true
-                                    const position2 = this.queue.silently(() =>
-                                        this.queueSplit.silently(() => {
-                                            const pos = this.queueSplit.position()
-                                            this.queueSplit.walk(+1)
-                                            return pos
-                                        })
-                                    )
-                                    if (position2 < this.queue.elements.length)
-                                        this.queueSplit.touch(position2)
+                                    completeFrame(element)
                                 }
                                 else
                                     break
@@ -235,16 +254,7 @@ export default class SpeechFlowNodeT2TSentence extends SpeechFlowNode {
                             && (Date.now() - this.lastChunkTime) >= (this.params.timeout as number)) {
                             /*  no following chunk yet, but timeout expired:
                                 flush incomplete sentence fragment  */
-                            element.complete = true
-                            const position = this.queue.silently(() =>
-                                this.queueSplit.silently(() => {
-                                    const pos = this.queueSplit.position()
-                                    this.queueSplit.walk(+1)
-                                    return pos
-                                })
-                            )
-                            if (position < this.queue.elements.length)
-                                this.queueSplit.touch(position)
+                            completeFrame(element)
                         }
                         else {
                             /*  no following chunk yet, still within timeout  */
@@ -293,7 +303,7 @@ export default class SpeechFlowNodeT2TSentence extends SpeechFlowNode {
         }
         this.queue.once("write", workOffQueue)
 
-        /*  provide Duplex stream and internally attach to classifier  */
+        /*  provide Duplex stream and internally attach to sentence splitting queue  */
         let previewedPayload = ""
         let flushListenerRegistered = false
         let eofPushed = false
@@ -313,7 +323,7 @@ export default class SpeechFlowNodeT2TSentence extends SpeechFlowNode {
                 else if (chunk.payload.length === 0)
                     callback()
                 else {
-                    /*  final chunks: queue for sentence splitting  */
+                    /*  queue text chunk for sentence splitting  */
                     self.log("info", `received text (${chunk.kind}): ${JSON.stringify(chunk.payload)}`)
                     const recvPos = self.queueRecv.position()
                     if (recvPos > 0) {
@@ -502,3 +512,4 @@ export default class SpeechFlowNodeT2TSentence extends SpeechFlowNode {
         }
     }
 }
+

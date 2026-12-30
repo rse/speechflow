@@ -86,11 +86,17 @@ export default class SpeechFlowNodeA2AFFMPEG extends SpeechFlowNode {
                 "f":           "mp3"
             } : {}),
             ...(this.params.dst === "opus" ? {
-                "acodec":      "libopus",
+                "c:a":         "libopus",
                 "f":           "opus"
             } : {})
         })
-        util.run("starting FFmpeg process", () => this.ffmpeg!.run())
+        util.run("starting FFmpeg process", () => this.ffmpeg!.run()).catch((err: Error) => {
+            /*  ignore errors caused by our own closing  */
+            if (this.ffmpeg === null)
+                return
+            this.log("error", `FFmpeg process error: ${err.message}`)
+            this.stream?.emit("error", err)
+        })
 
         /*  establish a duplex stream and connect it to FFmpeg  */
         /*  NOTICE: the object form of Stream.Duplex.from() accepts Node streams at
@@ -111,9 +117,7 @@ export default class SpeechFlowNodeA2AFFMPEG extends SpeechFlowNode {
     async close () {
         /*  shutdown FFmpeg  */
         if (this.ffmpeg !== null) {
-            util.run("stopping FFmpeg process",
-                () => this.ffmpeg!.kill(),
-                () => {})
+            util.shield(() => { this.ffmpeg!.kill() })
             this.ffmpeg = null
         }
 

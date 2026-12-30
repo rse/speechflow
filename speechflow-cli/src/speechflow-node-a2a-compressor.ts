@@ -85,16 +85,14 @@ class AudioCompressor extends util.WebAudio {
                     sampleRate: this.audioContext.sampleRate
                 }
             })
-        }
 
-        /*  listen for reduction updates from compressor worklet  */
-        if (needsCompressor) {
+            /*  listen for reduction updates from compressor worklet  */
             this._reductionListener = (event: MessageEvent) => {
                 if (event.data?.type === "reduction")
                     this._reduction = event.data.reduction
             }
-            this.compressorNode!.port.addEventListener("message", this._reductionListener)
-            this.compressorNode!.port.start()
+            this.compressorNode.port.addEventListener("message", this._reductionListener)
+            this.compressorNode.port.start()
         }
 
         /*  create gain node  */
@@ -129,7 +127,7 @@ class AudioCompressor extends util.WebAudio {
 
         /*  configure gain node  */
         if (needsGain) {
-            const gain = Math.pow(10, this.config.makeupDb / 20)
+            const gain = util.dB2lin(this.config.makeupDb)
             this.gainNode!.gain.setValueAtTime(gain, currentTime)
         }
     }
@@ -139,9 +137,9 @@ class AudioCompressor extends util.WebAudio {
         return this._reduction
     }
 
-    /*  set the current gain  */
+    /*  set the current gain (on top of the make-up gain)  */
     public setGain (decibel: number): void {
-        const gain = Math.pow(10, decibel / 20)
+        const gain = util.dB2lin(decibel + this.config.makeupDb)
         this.gainNode?.gain.setTargetAtTime(gain, this.audioContext.currentTime, 0.002)
     }
 
@@ -175,6 +173,7 @@ export default class SpeechFlowNodeA2ACompressor extends SpeechFlowNode {
     private closing = false
     private compressor: AudioCompressor | null = null
     private bus: EventEmitter | null = null
+    private busHandler: ((decibel: number) => void) | null = null
     private intervalId: ReturnType<typeof setInterval> | null = null
 
     /*  construct node  */
@@ -194,7 +193,7 @@ export default class SpeechFlowNodeA2ACompressor extends SpeechFlowNode {
             makeupDb:    { type: "number", val: 0,   match: (n: number) => n >= -24 && n <= 24   }
         })
 
-        /*  sanity check mode and role  */
+        /*  sanity check type and mode  */
         if (this.params.type === "standalone" && this.params.mode !== "compress")
             throw new Error("type \"standalone\" implies mode \"compress\"")
         if (this.params.type === "sidechain" && this.params.mode === "compress")
@@ -236,9 +235,10 @@ export default class SpeechFlowNodeA2ACompressor extends SpeechFlowNode {
                 }, 10)
             }
             else if (this.params.mode === "adjust") {
-                this.bus.on("sidechain-decibel", (decibel: number) => {
+                this.busHandler = (decibel: number) => {
                     this.compressor?.setGain(decibel)
-                })
+                }
+                this.bus.on("sidechain-decibel", this.busHandler)
             }
         }
 
@@ -301,9 +301,12 @@ export default class SpeechFlowNodeA2ACompressor extends SpeechFlowNode {
             this.intervalId = null
         }
 
-        /*  destroy bus  */
+        /*  detach from bus  */
         if (this.bus !== null) {
-            this.bus.removeAllListeners()
+            if (this.busHandler !== null) {
+                this.bus.off("sidechain-decibel", this.busHandler)
+                this.busHandler = null
+            }
             this.bus = null
         }
 

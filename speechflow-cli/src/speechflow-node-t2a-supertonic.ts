@@ -4,17 +4,13 @@
 **  Licensed under GPL 3.0 <https://spdx.org/licenses/GPL-3.0-only>
 */
 
-/*  standard dependencies  */
-import Stream from "node:stream"
-
 /*  external dependencies  */
 import * as Transformers  from "@huggingface/transformers"
 import SpeexResampler     from "speex-resampler"
-import { Duration }       from "luxon"
 
 /*  internal dependencies  */
-import SpeechFlowNode, { SpeechFlowChunk } from "./speechflow-node"
-import * as util                           from "./speechflow-util"
+import SpeechFlowNode from "./speechflow-node"
+import * as util      from "./speechflow-util"
 
 /*  SpeechFlow node for Supertonic text-to-speech conversion  */
 export default class SpeechFlowNodeT2ASupertonic extends SpeechFlowNode {
@@ -35,7 +31,7 @@ export default class SpeechFlowNodeT2ASupertonic extends SpeechFlowNode {
         this.configure({
             voice: { type: "string", val: "M1", pos: 0, match: /^(?:M1|M2|F1|F2)$/ },
             speed: { type: "number", val: 1.40, pos: 1, match: (n: number) => n >= 0.5 && n <= 2.0 },
-            steps: { type: "number", val: 20,   pos: 2, match: (n: number) => n >= 1   && n <= 20 }
+            steps: { type: "number", val: 20,   pos: 2, match: (n: number) => Number.isInteger(n) && n >= 1 && n <= 20 }
         })
 
         /*  declare node input/output format  */
@@ -50,6 +46,7 @@ export default class SpeechFlowNodeT2ASupertonic extends SpeechFlowNode {
 
     /*  open node  */
     async open () {
+        /*  clear destruction flag  */
         this.closing = false
 
         /*  load Supertonic TTS pipeline via transformers.js  */
@@ -70,34 +67,24 @@ export default class SpeechFlowNodeT2ASupertonic extends SpeechFlowNode {
             if (percent > 0)
                 progressState.set(artifact, percent)
         }
-        let interval: ReturnType<typeof setInterval> | null = setInterval(() => {
+        const interval = setInterval(() => {
             for (const [ artifact, percent ] of progressState) {
                 this.log("info", `downloaded ${percent.toFixed(2)}% of artifact "${artifact}"`)
                 if (percent >= 100.0)
                     progressState.delete(artifact)
             }
-            if (progressState.size === 0 && interval !== null) {
-                clearInterval(interval)
-                interval = null
-            }
         }, 1000)
 
         /*  create TTS pipeline  */
         try {
-            const tts = Transformers.pipeline("text-to-speech", model, {
+            this.tts = await Transformers.pipeline("text-to-speech", model, {
                 dtype: "fp32",
                 progress_callback: progressCallback
             })
-            this.tts = await tts
         }
         finally {
-            if (interval !== null) {
-                clearInterval(interval)
-                interval = null
-            }
+            clearInterval(interval)
         }
-        if (this.tts === null)
-            throw new Error("failed to instantiate Supertonic TTS pipeline")
 
         /*  determine sample rate from model config  */
         const config = (this.tts as any).model?.config
@@ -159,69 +146,8 @@ export default class SpeechFlowNodeT2ASupertonic extends SpeechFlowNode {
         }
 
         /*  create transform stream and connect it to the Supertonic TTS  */
-        const self = this
-        this.stream = new Stream.Transform({
-            writableObjectMode: true,
-            readableObjectMode: true,
-            decodeStrings:      false,
-            highWaterMark:      1,
-            transform (chunk: SpeechFlowChunk, encoding, callback) {
-                if (self.closing)
-                    callback(new Error("stream already destroyed"))
-                else if (Buffer.isBuffer(chunk.payload))
-                    callback(new Error("invalid chunk payload type"))
-                else if (chunk.payload === "")
-                    callback()
-                else {
-                    let callbackCalled = false
-                    let processTimeout: ReturnType<typeof setTimeout> | null = setTimeout(() => {
-                        processTimeout = null
-                        if (!callbackCalled) {
-                            callbackCalled = true
-                            callback(new Error("Supertonic TTS timeout"))
-                        }
-                    }, 120 * 1000)
-                    const clearProcessTimeout = () => {
-                        if (processTimeout !== null) {
-                            clearTimeout(processTimeout)
-                            processTimeout = null
-                        }
-                    }
-                    text2speech(chunk.payload as string).then((buffer) => {
-                        clearProcessTimeout()
-                        if (callbackCalled)
-                            return
-                        callbackCalled = true
-                        if (self.closing) {
-                            callback(new Error("stream destroyed during processing"))
-                            return
-                        }
-                        self.log("info", `Supertonic: received audio (buffer length: ${buffer.byteLength})`)
-
-                        /*  calculate actual audio duration from PCM buffer size  */
-                        const durationMs = util.audioBufferDuration(buffer,
-                            self.config.audioSampleRate, self.config.audioBitDepth) * 1000
-
-                        /*  create new chunk with recalculated timestamps  */
-                        const chunkNew = chunk.clone()
-                        chunkNew.type         = "audio"
-                        chunkNew.payload      = buffer
-                        chunkNew.timestampEnd = Duration.fromMillis(chunkNew.timestampStart.toMillis() + durationMs)
-                        this.push(chunkNew)
-                        callback()
-                    }).catch((error: unknown) => {
-                        clearProcessTimeout()
-                        if (callbackCalled)
-                            return
-                        callbackCalled = true
-                        callback(util.ensureError(error, "Supertonic processing failed"))
-                    })
-                }
-            },
-            final (callback) {
-                callback()
-            }
-        })
+        this.stream = util.createTransformStreamForTextToSpeech(this, "Supertonic",
+            () => this.closing, text2speech, 120 * 1000)
     }
 
     /*  close node  */
@@ -249,3 +175,4 @@ export default class SpeechFlowNodeT2ASupertonic extends SpeechFlowNode {
         }
     }
 }
+

@@ -4,18 +4,14 @@
 **  Licensed under GPL 3.0 <https://spdx.org/licenses/GPL-3.0-only>
 */
 
-/*  standard dependencies  */
-import Stream from "node:stream"
-
 /*  external dependencies  */
 import * as ElevenLabs       from "@elevenlabs/elevenlabs-js"
 import { getStreamAsBuffer } from "get-stream"
-import { Duration }          from "luxon"
 import SpeexResampler        from "speex-resampler"
 
 /*  internal dependencies  */
-import SpeechFlowNode, { SpeechFlowChunk } from "./speechflow-node"
-import * as util                           from "./speechflow-util"
+import SpeechFlowNode from "./speechflow-node"
+import * as util      from "./speechflow-util"
 
 /*  SpeechFlow node for Elevenlabs text-to-speech conversion  */
 export default class SpeechFlowNodeT2AElevenlabs extends SpeechFlowNode {
@@ -57,7 +53,7 @@ export default class SpeechFlowNodeT2AElevenlabs extends SpeechFlowNode {
             const elevenlabs = new ElevenLabs.ElevenLabsClient({ apiKey: this.params.key })
             const subscription = await elevenlabs.user.subscription.get()
             const percent = subscription.characterLimit > 0 ?
-                subscription.characterCount / subscription.characterLimit :
+                subscription.characterCount / subscription.characterLimit * 100 :
                 0
             return { usage: `${percent.toFixed(2)}%` }
         }
@@ -88,9 +84,7 @@ export default class SpeechFlowNodeT2AElevenlabs extends SpeechFlowNode {
         const sub = await this.elevenlabs.user.subscription.get()
         const tier = (sub.tier ?? "free") as keyof typeof maxSampleRates
         this.log("info", `determined ElevenLabs tier: "${tier}"`)
-        let maxSampleRate = 16000
-        if (maxSampleRates[tier] !== undefined)
-            maxSampleRate = maxSampleRates[tier]
+        const maxSampleRate = maxSampleRates[tier] ?? 16000
         this.log("info", `determined maximum audio sample rate: ${maxSampleRate}`)
 
         /*  determine voice for text-to-speech operation
@@ -112,14 +106,14 @@ export default class SpeechFlowNodeT2AElevenlabs extends SpeechFlowNode {
         const model = this.params.optimize === "quality" ?
             "eleven_turbo_v2_5" :
             "eleven_flash_v2_5"
-        const speechStream = (text: string) => {
+        const textToSpeech = async (text: string) => {
             this.log("info", `ElevenLabs: send text "${text}"`)
-            return this.elevenlabs!.textToSpeech.convert(voice.voiceId, {
+            const stream = await this.elevenlabs!.textToSpeech.convert(voice.voiceId, {
                 text,
                 modelId:          model,
                 languageCode:     this.params.language,
                 outputFormat:     `pcm_${maxSampleRate}` as ElevenLabs.ElevenLabs.OutputFormat,
-                seed:             815, /*  arbitrary, but fixated by us  */
+                seed:             815, /*  arbitrary, but fixed by us  */
                 voiceSettings: {
                     speed:           this.params.speed,
                     stability:       this.params.stability,
@@ -129,88 +123,18 @@ export default class SpeechFlowNodeT2AElevenlabs extends SpeechFlowNode {
                 timeoutInSeconds: 30,
                 maxRetries:       10
             })
+            const buffer = await getStreamAsBuffer(stream)
+            this.log("info", `ElevenLabs: received audio (buffer length: ${buffer.byteLength})`)
+            return this.resampler!.processChunk(buffer)
         }
 
         /*  establish resampler from ElevenLabs tier-dependent
-            output sample rate to our standard audio sample rate (48KHz)  */
+            output sample rate to our standard audio sample rate (48kHz)  */
         this.resampler = new SpeexResampler(1, maxSampleRate, this.config.audioSampleRate, 7)
 
         /*  create transform stream and connect it to the ElevenLabs API  */
-        const self = this
-        this.stream = new Stream.Transform({
-            writableObjectMode: true,
-            readableObjectMode: true,
-            decodeStrings:      false,
-            highWaterMark:      1,
-            async transform (chunk: SpeechFlowChunk, encoding, callback) {
-                if (self.closing)
-                    callback(new Error("stream already destroyed"))
-                else if (Buffer.isBuffer(chunk.payload))
-                    callback(new Error("invalid chunk payload type"))
-                else if (chunk.payload === "")
-                    callback()
-                else {
-                    let callbackCalled = false
-                    let processTimeout: ReturnType<typeof setTimeout> | null = setTimeout(() => {
-                        processTimeout = null
-                        if (!callbackCalled) {
-                            callbackCalled = true
-                            callback(new Error("ElevenLabs API timeout"))
-                        }
-                    }, 60 * 1000)
-                    const clearProcessTimeout = () => {
-                        if (processTimeout !== null) {
-                            clearTimeout(processTimeout)
-                            processTimeout = null
-                        }
-                    }
-                    try {
-                        if (self.closing) {
-                            clearProcessTimeout()
-                            callbackCalled = true
-                            callback(new Error("stream destroyed during processing"))
-                            return
-                        }
-                        const stream = await speechStream(chunk.payload as string)
-                        const buffer = await getStreamAsBuffer(stream)
-                        clearProcessTimeout()
-                        if (callbackCalled)
-                            return
-                        callbackCalled = true
-                        if (self.closing) {
-                            callback(new Error("stream destroyed during processing"))
-                            return
-                        }
-                        self.log("info", `ElevenLabs: received audio (buffer length: ${buffer.byteLength})`)
-                        const bufferResampled = self.resampler!.processChunk(buffer)
-                        self.log("info", "ElevenLabs: forwarding resampled audio " +
-                            `(buffer length: ${bufferResampled.byteLength})`)
-
-                        /*  calculate actual audio duration from PCM buffer size  */
-                        const durationMs = util.audioBufferDuration(bufferResampled,
-                            self.config.audioSampleRate, self.config.audioBitDepth) * 1000
-
-                        /*  create new chunk with recalculated timestamps  */
-                        const chunkNew = chunk.clone()
-                        chunkNew.type         = "audio"
-                        chunkNew.payload      = bufferResampled
-                        chunkNew.timestampEnd = Duration.fromMillis(chunkNew.timestampStart.toMillis() + durationMs)
-                        this.push(chunkNew)
-                        callback()
-                    }
-                    catch (error) {
-                        clearProcessTimeout()
-                        if (callbackCalled)
-                            return
-                        callbackCalled = true
-                        callback(util.ensureError(error, "ElevenLabs processing failed"))
-                    }
-                }
-            },
-            final (callback) {
-                callback()
-            }
-        })
+        this.stream = util.createTransformStreamForTextToSpeech(this, "ElevenLabs",
+            () => this.closing, textToSpeech)
     }
 
     /*  close node  */
@@ -231,8 +155,7 @@ export default class SpeechFlowNodeT2AElevenlabs extends SpeechFlowNode {
         }
 
         /*  destroy ElevenLabs API  */
-        if (this.elevenlabs !== null)
-            this.elevenlabs = null
+        this.elevenlabs = null
     }
 }
 

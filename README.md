@@ -650,7 +650,7 @@ The following nodes process audio chunks only.
 
   | Parameter     | Position  | Default  | Requirement            |
   | ------------- | --------- | -------- | ---------------------- |
-  | **interval**  | 0         | 100      | *none*                 |
+  | **interval**  | 0         | 100      | `n > 0`                |
   | **mode**      | 1         | "filter" | `/^(?:filter\|sink)$/` |
   | **dashboard** |           | *none*   | *none*                 |
   | **bus**       |           | *none*   | *none*                 |
@@ -693,10 +693,10 @@ The following nodes process audio chunks only.
 
   | Parameter           | Position  | Default  | Requirement              |
   | ------------------- | --------- | -------- | ------------------------ |
-  | **window**          | 0         | 500      | *none*                   |
-  | **threshold**       | 1         | 0.50     | *none*                   |
-  | **hysteresis**      | 2         | 0.25     | *none*                   |
-  | **volumeThreshold** | 3         | -45      | *none*                   |
+  | **window**          | 0         | 500      | `n > 0`                  |
+  | **threshold**       | 1         | 0.50     | `n >= 0 && n <= 1`       |
+  | **hysteresis**      | 2         | 0.25     | `n >= 0 && n <= 1`       |
+  | **volumeThreshold** | 3         | -45      | `n <= 0`                 |
 
 - Node: **a2a-speex**<br/>
   Purpose: **Speex Noise Suppression node**<br/>
@@ -850,7 +850,6 @@ The following nodes process audio chunks only.
 
   | Parameter   | Position  | Default  | Requirement            |
   | ----------- | --------- | -------- | ---------------------- |
-  | **segment** | 0         | 50       | `n >= 10 && n <= 1000` |
 
 ### Audio-to-Text Nodes
 

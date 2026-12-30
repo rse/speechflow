@@ -5,7 +5,7 @@
 */
 
 /*  standard dependencies  */
-import Events, { EventEmitter } from "node:events"
+import { EventEmitter } from "node:events"
 import Stream from "node:stream"
 
 /*  external dependencies  */
@@ -24,6 +24,8 @@ export class SpeechFlowChunk {
         public payload:        Buffer | string,
         public meta            = new Map<string, any>()
     ) {}
+
+    /*  create a deep copy of the chunk  */
     clone () {
         let payload: Buffer | string
         if (Buffer.isBuffer(this.payload))
@@ -31,8 +33,8 @@ export class SpeechFlowChunk {
         else
             payload = String(this.payload)
         return new SpeechFlowChunk(
-            Duration.fromMillis(this.timestampStart.toMillis()),
-            Duration.fromMillis(this.timestampEnd.toMillis()),
+            this.timestampStart, /*  immutable  */
+            this.timestampEnd,   /*  immutable  */
             this.kind,
             this.type,
             payload,
@@ -42,7 +44,7 @@ export class SpeechFlowChunk {
 }
 
 /*  the base class for all SpeechFlow nodes  */
-export default class SpeechFlowNode extends Events.EventEmitter {
+export default class SpeechFlowNode extends EventEmitter {
     public static name: string | undefined
 
     /*  general constant configuration (for reference)  */
@@ -135,8 +137,7 @@ export default class SpeechFlowNode extends Events.EventEmitter {
                     throw new Error(`invalid value "${this.opts[name]}" of named parameter "${name}"`)
                 this.params[name] = this.opts[name]
             }
-            else if (this.opts[name] === undefined
-                && "pos" in spec[name]
+            else if ("pos" in spec[name]
                 && typeof spec[name].pos === "number"
                 && spec[name].pos < this.args.length) {
                 /*  positional argument  */
@@ -162,11 +163,7 @@ export default class SpeechFlowNode extends Events.EventEmitter {
                 throw new Error(`named parameter "${name}" not known`)
         }
         for (let i = 0; i < this.args.length; i++) {
-            let found = false
-            for (const name of Object.keys(spec))
-                if (spec[name].pos === i)
-                    found = true
-            if (!found)
+            if (!Object.values(spec).some((item) => item.pos === i))
                 throw new Error(`positional parameter #${i} ("${this.args[i]}") ` +
                     "not mappable to any known argument")
         }

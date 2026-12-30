@@ -70,33 +70,6 @@ class AudioPitchShifter extends util.WebAudio {
         this.pitchNode.connect(this.captureNode!)
     }
 
-    /*  update an audio parameter value  */
-    private updateParameter (
-        paramName:   string,
-        value:       number,
-        configField: keyof Required<AudioPitchShifterConfig>
-    ): void {
-        const params = this.pitchNode?.parameters as Map<string, AudioParam>
-        params?.get(paramName)?.setValueAtTime(value, this.audioContext.currentTime)
-        this.config[configField] = value
-    }
-
-    /*  update rate value (compensates the pitch for an upstream playback
-        rate change, i.e. the resulting pitch is divided by this value)  */
-    public setRate (rate: number): void {
-        this.updateParameter("playbackRate", rate, "rate")
-    }
-
-    /*  update pitch shift value  */
-    public setPitch (pitch: number): void {
-        this.updateParameter("pitch", pitch, "pitch")
-    }
-
-    /*  update pitch semitones setting  */
-    public setSemitones (semitones: number): void {
-        this.updateParameter("pitchSemitones", semitones, "semitones")
-    }
-
     /*  destroy the pitch shifter  */
     public async destroy (): Promise<void> {
         /*  disconnect pitch node  */

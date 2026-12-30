@@ -44,52 +44,61 @@ export class APIServer {
         private cli: CLIio
     ) {}
 
+    /*  external request structure  */
+    private requestValidator = arktype.type({
+        request: "string",
+        node:    "string",
+        args:    "unknown[]"
+    })
+
+    /*  forward external request to target node in graph  */
+    private async consumeExternalRequest (graph: NodeGraph, _req: unknown) {
+        const req = this.requestValidator(_req)
+        if (req instanceof arktype.type.errors)
+            throw new TypeError(`invalid request: ${req.summary}`)
+        if (req.request !== "COMMAND")
+            throw new Error("invalid external request (command expected)")
+        const name = req.node
+        const argList = req.args.map((arg) => {
+            if (typeof arg !== "string")
+                return arg
+            else if (arg === "true" || arg === "false")
+                return (arg === "true")
+            else if (arg.match(/^\d+$/))
+                return Number.parseInt(arg, 10)
+            else
+                return arg
+        })
+        const foundNode = graph.findGraphNode(name)
+        if (foundNode === undefined) {
+            this.cli.log("warning", `external request failed: no such node <${name}>`)
+            throw new Error(`external request failed: no such node <${name}>`)
+        }
+        else {
+            await util.withTimeout(foundNode.receiveRequest(argList), 10 * 1000).catch((err: Error) => {
+                this.cli.log("warning", `external request to node <${name}> failed: ${err.message}`)
+                throw err
+            })
+        }
+    }
+
+    /*  broadcast message to all connected WebSocket peers  */
+    private broadcast (response: string, node: string, args: unknown[]): void {
+        const data = JSON.stringify({ response, node, args })
+        for (const [ peer, info ] of this.wsPeers.entries()) {
+            this.cli.log("debug", `HAPI: remote peer ${peer}: send ${data}`)
+            if (info.ws.readyState === WebSocket.OPEN)
+                info.ws.send(data, (err) => {
+                    if (err)
+                        this.cli.log("warning", `HAPI: remote peer ${peer}: send failed: ${err.message}`)
+                })
+        }
+    }
+
     /*  start API server service  */
     async start (args: CLIOptions, graph: NodeGraph): Promise<void> {
         /*  remember graph for later cleanup  */
         this.graph = graph
-
-        /*  define external request/response structure  */
-        const requestValidator = arktype.type({
-            request: "string",
-            node:    "string",
-            args:    "unknown[]"
-        })
-
-        /*  forward external request to target node in graph  */
-        const consumeExternalRequest = async (_req: unknown) => {
-            const req = requestValidator(_req)
-            if (req instanceof arktype.type.errors)
-                throw new TypeError(`invalid request: ${req.summary}`)
-            if (req.request !== "COMMAND")
-                throw new Error("invalid external request (command expected)")
-            const name = req.node as string
-            const argList = (req.args as any[]).map((arg) => {
-                if (arg === "true" || arg === "false")
-                    return (arg === "true")
-                else if (arg.match(/^\d+$/))
-                    return Number.parseInt(arg, 10)
-                else
-                    return arg
-            })
-            const foundNode = graph.findGraphNode(name)
-            if (foundNode === undefined) {
-                this.cli.log("warning", `external request failed: no such node <${name}>`)
-                throw new Error(`external request failed: no such node <${name}>`)
-            }
-            else {
-                const ac = new AbortController()
-                await Promise.race([
-                    foundNode.receiveRequest(argList),
-                    util.timeout(10 * 1000, "timeout", ac.signal)
-                ]).finally(() => {
-                    ac.abort()
-                }).catch((err: Error) => {
-                    this.cli.log("warning", `external request to node <${name}> failed: ${err.message}`)
-                    throw err
-                })
-            }
-        }
 
         /*  establish REST/WebSocket API  */
         this.hapi = new HAPI.Server({
@@ -99,7 +108,20 @@ export class APIServer {
         await this.hapi.register({ plugin: Inert })
         await this.hapi.register({ plugin: HAPIHeader, options: { Server: `${pkg.name}/${pkg.version}` } })
         await this.hapi.register({ plugin: HAPIWebSocket })
-        this.hapi.events.on("response", (request: HAPI.Request) => {
+        this.setupLogging(this.hapi)
+        this.setupRoutes(this.hapi, args, graph)
+
+        /*  start up REST/WebSockets service  */
+        await this.hapi.start()
+        this.cli.log("info", `HAPI: started REST/WebSocket network service: http://${args.a}:${args.p}`)
+
+        /*  hook into the graph nodes  */
+        this.setupNodeHooks(args, graph)
+    }
+
+    /*  setup logging of HAPI events  */
+    private setupLogging (hapi: HAPI.Server): void {
+        hapi.events.on("response", (request: HAPI.Request) => {
             let protocol = `HTTP/${request.raw.req.httpVersion}`
             const ws = request.websocket()
             if (ws.mode === "websocket") {
@@ -115,13 +137,13 @@ export class APIServer {
                 "response=" + ("statusCode" in request.response ? request.response.statusCode : "<unknown>")
             this.cli.log("info", `HAPI: request: ${msg}`)
         })
-        this.hapi.events.on({ name: "request", channels: [ "error" ] }, (_request: HAPI.Request, event: HAPI.RequestEvent, _tags: { [key: string]: true }) => {
+        hapi.events.on({ name: "request", channels: [ "error" ] }, (_request: HAPI.Request, event: HAPI.RequestEvent, _tags: { [key: string]: true }) => {
             if (event.error instanceof Error)
                 this.cli.log("error", `HAPI: request-error: ${event.error.message}`)
             else
                 this.cli.log("error", `HAPI: request-error: ${event.error}`)
         })
-        this.hapi.events.on("log", (event: HAPI.LogEvent, tags: { [key: string]: true }) => {
+        hapi.events.on("log", (event: HAPI.LogEvent, tags: { [key: string]: true }) => {
             if (tags.error) {
                 const err = event.error
                 if (err instanceof Error)
@@ -130,9 +152,11 @@ export class APIServer {
                     this.cli.log("error", `HAPI: log: ${err}`)
             }
         })
+    }
 
-        /*  define REST/WebSocket API endpoints  */
-        this.hapi.route({
+    /*  setup REST/WebSocket API endpoints  */
+    private setupRoutes (hapi: HAPI.Server, args: CLIOptions, graph: NodeGraph): void {
+        hapi.route({
             method: "GET",
             path: "/{param*}",
             handler: {
@@ -143,7 +167,7 @@ export class APIServer {
                 }
             }
         })
-        this.hapi.route({
+        hapi.route({
             method: "GET",
             path:   "/api/dashboard",
             handler: (request: HAPI.Request, h: HAPI.ResponseToolkit) => {
@@ -160,10 +184,9 @@ export class APIServer {
                 return h.response(config).code(200)
             }
         })
-        this.hapi.route({
+        hapi.route({
             method: "GET",
             path:   "/api/{req}/{node}/{params*}",
-            options: {},
             handler: (request: HAPI.Request, h: HAPI.ResponseToolkit) => {
                 const peer = request.info.remoteAddress
                 const params = request.params.params as string ?? ""
@@ -175,12 +198,12 @@ export class APIServer {
                     args:    params.split("/").filter((seg) => seg !== "")
                 }
                 this.cli.log("info", `HAPI: peer ${peer}: GET: ${JSON.stringify(req)}`)
-                return consumeExternalRequest(req)
+                return this.consumeExternalRequest(graph, req)
                     .then(()     => h.response({ response: "OK" }).code(200))
                     .catch((error: unknown) => h.response({ response: "ERROR", data: util.ensureError(error).message }).code(417))
             }
         })
-        this.hapi.route({
+        hapi.route({
             method: "POST",
             path:   "/api",
             options: {
@@ -213,32 +236,23 @@ export class APIServer {
             handler: (request: HAPI.Request, h: HAPI.ResponseToolkit) => {
                 /*  on WebSocket message transfer  */
                 const peer = request.info.remoteAddress
-                const req = requestValidator(request.payload)
+                const req = this.requestValidator(request.payload)
                 if (req instanceof arktype.type.errors)
                     return h.response({ response: "ERROR", data: `invalid request: ${req.summary}` }).code(417)
                 this.cli.log("info", `HAPI: peer ${peer}: POST: ${JSON.stringify(req)}`)
-                return consumeExternalRequest(req)
-                    .then(()            => h.response({ response: "OK" }).code(200))
-                    .catch((err: Error) => h.response({ response: "ERROR", data: err.message }).code(417))
+                return this.consumeExternalRequest(graph, req)
+                    .then(()     => h.response({ response: "OK" }).code(200))
+                    .catch((error: unknown) => h.response({ response: "ERROR", data: util.ensureError(error).message }).code(417))
             }
         })
+    }
 
-        /*  start up REST/WebSockets service  */
-        await this.hapi.start()
-        this.cli.log("info", `HAPI: started REST/WebSocket network service: http://${args.a}:${args.p}`)
-
+    /*  setup response, OSC and dashboard hooks of graph nodes  */
+    private setupNodeHooks (args: CLIOptions, graph: NodeGraph): void {
         /*  hook for sendResponse method of nodes  */
         for (const node of graph.getGraphNodes()) {
             node.on("send-response", (argList: any[]) => {
-                const data = JSON.stringify({ response: "NOTIFY", node: node.id, args: argList })
-                for (const [ peer, info ] of this.wsPeers.entries()) {
-                    this.cli.log("debug", `HAPI: remote peer ${peer}: sending ${data}`)
-                    if (info.ws.readyState === WebSocket.OPEN)
-                        info.ws.send(data, (err) => {
-                            if (err)
-                                this.cli.log("warning", `HAPI: peer ${peer}: send failed: ${err.message}`)
-                        })
-                }
+                this.broadcast("NOTIFY", node.id, argList)
             })
         }
 
@@ -255,8 +269,8 @@ export class APIServer {
                 try {
                     osc.send(msg, { host, port })
                 }
-                catch (err: any) {
-                    this.cli.log("warning", `OSC/UDP send to ${host}:${port} failed: ${err.message}`)
+                catch (error: unknown) {
+                    this.cli.log("warning", `OSC/UDP send to ${host}:${port} failed: ${util.ensureError(error).message}`)
                 }
             }
         }
@@ -270,29 +284,14 @@ export class APIServer {
                 value: string | number,
                 muted: boolean
             }) => {
-                const data = JSON.stringify({
-                    response: "DASHBOARD",
-                    node:     "",
-                    args:     [ info.type, info.id, info.kind, info.value, info.muted ]
-                })
-                for (const [ peer, peerInfo ] of this.wsPeers.entries()) {
-                    this.cli.log("debug", `HAPI: dashboard peer ${peer}: send ${data}`)
-                    if (peerInfo.ws.readyState === WebSocket.OPEN)
-                        peerInfo.ws.send(data, (err) => {
-                            if (err)
-                                this.cli.log("warning", `HAPI: dashboard peer ${peer}: send failed: ${err.message}`)
-                        })
-                }
+                this.broadcast("DASHBOARD", "", [ info.type, info.id, info.kind, info.value, info.muted ])
                 const promises: Promise<void>[] = []
                 for (const n of graph.getGraphNodes()) {
-                    const ac = new AbortController()
                     promises.push(
-                        Promise.race([
+                        util.withTimeout(
                             n.receiveDashboard(info.type, info.id, info.kind, info.value),
-                            util.timeout(10 * 1000, "timeout", ac.signal)
-                        ]).finally(() => {
-                            ac.abort()
-                        }).catch((err: Error) => {
+                            10 * 1000
+                        ).catch((err: Error) => {
                             this.cli.log("warning", `sending dashboard info to node <${n.id}> failed: ${err.message}`)
                         })
                     )
@@ -315,12 +314,6 @@ export class APIServer {
             this.graph = null
         }
 
-        /*  shutdown HAPI service  */
-        if (this.hapi) {
-            this.cli.log("info", `HAPI: stopping REST/WebSocket network service: http://${args.a}:${args.p}`)
-            await this.hapi.stop({ timeout: 2000 })
-        }
-
         /*  clear WebSocket connections  */
         if (this.wsPeers.size > 0) {
             this.cli.log("info", "HAPI: closing WebSocket connections")
@@ -341,33 +334,21 @@ export class APIServer {
                     }
                 }))
             }
-            const ac = new AbortController()
-            await Promise.race([
-                Promise.all(closePromises),
-                util.timeout(5 * 1000, "timeout", ac.signal)
-            ]).finally(() => {
-                ac.abort()
-            }).catch((error: unknown) => {
+            await util.withTimeout(Promise.all(closePromises), 5 * 1000).catch((error: unknown) => {
                 this.cli.log("warning", `HAPI: WebSockets failed to close: ${util.ensureError(error).message}`)
             })
             this.wsPeers.clear()
+        }
+
+        /*  shutdown HAPI service  */
+        if (this.hapi) {
+            this.cli.log("info", `HAPI: stopping REST/WebSocket network service: http://${args.a}:${args.p}`)
+            await this.hapi.stop({ timeout: 2000 })
         }
     }
 
     /*  send information to dashboard on error  */
     sendErrorToDashboard (time: number, node: string, level: string, message: string) {
-        const data = JSON.stringify({
-            response: "HINT",
-            node,
-            args:     [ time, level, message ]
-        })
-        for (const [ peer, peerInfo ] of this.wsPeers.entries()) {
-            this.cli.log("debug", `HAPI: dashboard peer ${peer}: send ${data}`)
-            if (peerInfo.ws.readyState === WebSocket.OPEN)
-                peerInfo.ws.send(data, (err) => {
-                    if (err)
-                        this.cli.log("warning", `HAPI: dashboard peer ${peer}: send failed: ${err.message}`)
-                })
-        }
+        this.broadcast("HINT", node, [ time, level, message ])
     }
 }

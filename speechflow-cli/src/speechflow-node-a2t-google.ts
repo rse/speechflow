@@ -104,6 +104,11 @@ export default class SpeechFlowNodeA2TGoogle extends SpeechFlowNode {
             interimResults: this.params.interim
         })
 
+        /*  convert protobuf duration into zero-based timestamp  */
+        const toTimestamp = (time: GoogleSpeech.protos.google.protobuf.IDuration) =>
+            Duration.fromMillis(Number(time.seconds ?? 0) * 1000 +
+                Number(time.nanos ?? 0) / 1000000).plus(this.timeZeroOffset)
+
         /*  hook onto Google Speech API events  */
         this.recognizeStream.on("data", (data: GoogleSpeech.protos.google.cloud.speech.v1.IStreamingRecognizeResponse) => {
             if (this.closing || this.queue === null)
@@ -129,18 +134,8 @@ export default class SpeechFlowNodeA2TGoogle extends SpeechFlowNode {
                 const words: { word: string, start: Duration, end: Duration }[] = []
                 if (alternative.words && alternative.words.length > 0) {
                     for (const wordInfo of alternative.words) {
-                        const wordStart = wordInfo.startTime ?
-                            Duration.fromMillis(
-                                (Number(wordInfo.startTime.seconds ?? 0) * 1000) +
-                                (Number(wordInfo.startTime.nanos ?? 0) / 1000000)
-                            ).plus(this.timeZeroOffset) :
-                            Duration.fromMillis(0)
-                        const wordEnd = wordInfo.endTime ?
-                            Duration.fromMillis(
-                                (Number(wordInfo.endTime.seconds ?? 0) * 1000) +
-                                (Number(wordInfo.endTime.nanos ?? 0) / 1000000)
-                            ).plus(this.timeZeroOffset) :
-                            Duration.fromMillis(0)
+                        const wordStart = wordInfo.startTime ? toTimestamp(wordInfo.startTime) : Duration.fromMillis(0)
+                        const wordEnd   = wordInfo.endTime   ? toTimestamp(wordInfo.endTime)   : Duration.fromMillis(0)
                         words.push({
                             word:  wordInfo.word ?? "",
                             start: wordStart,
@@ -157,14 +152,13 @@ export default class SpeechFlowNodeA2TGoogle extends SpeechFlowNode {
                     const resultEnd = result.resultEndTime
                     if (resultEnd) {
                         tsStart = Duration.fromMillis(this.lastResultEndMs).plus(this.timeZeroOffset)
-                        tsEnd   = Duration.fromMillis(
-                            (Number(resultEnd.seconds ?? 0) * 1000) +
-                            (Number(resultEnd.nanos ?? 0) / 1000000)
-                        ).plus(this.timeZeroOffset)
+                        tsEnd   = toTimestamp(resultEnd)
                     }
                 }
-                /*  track raw end time for next fallback estimation  */
-                this.lastResultEndMs = tsEnd.minus(this.timeZeroOffset).toMillis()
+
+                /*  track raw end time of final results for next fallback estimation  */
+                if (isFinal)
+                    this.lastResultEndMs = Math.max(this.lastResultEndMs, tsEnd.minus(this.timeZeroOffset).toMillis())
 
                 this.log("info", `text received (start: ${tsStart.toMillis()}ms, ` +
                     `end: ${tsEnd.toMillis()}ms, ` +
@@ -172,11 +166,7 @@ export default class SpeechFlowNodeA2TGoogle extends SpeechFlowNode {
                     `"${text}"`)
 
                 /*  fetch and merge meta information  */
-                const metas = metastore.fetch(tsStart, tsEnd)
-                const meta = metas.toReversed().reduce((prev: Map<string, any>, curr: Map<string, any>) => {
-                    curr.forEach((val, key) => { prev.set(key, val) })
-                    return prev
-                }, new Map<string, any>())
+                const meta = util.fetchMeta(metastore, tsStart, tsEnd)
                 metastore.prune(tsStart)
 
                 /*  add word timing to meta  */
@@ -263,27 +253,8 @@ export default class SpeechFlowNodeA2TGoogle extends SpeechFlowNode {
                 callback()
             },
             read (size) {
-                if (self.closing || self.queue === null) {
-                    this.push(null)
-                    return
-                }
-                reads.add(self.queue.read().then((chunk) => {
-                    if (self.closing || self.queue === null) {
-                        this.push(null)
-                        return
-                    }
-                    if (chunk === null) {
-                        self.log("info", "received EOF signal")
-                        this.push(null)
-                    }
-                    else {
-                        self.log("debug", `received data (${chunk.payload.length} bytes)`)
-                        this.push(chunk)
-                    }
-                }).catch((error: unknown) => {
-                    if (!self.closing && self.queue !== null)
-                        self.log("error", `queue read error: ${util.ensureError(error).message}`)
-                }))
+                util.pushFromQueue(this, reads, () => self.closing ? null : self.queue,
+                    (level, msg) => self.log(level, msg))
             }
         })
     }

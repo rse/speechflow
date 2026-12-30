@@ -7,15 +7,15 @@
 /*  standard dependencies  */
 import EventEmitter                  from "node:events"
 
-/*  internal dependencies  */
-import * as util                     from "./speechflow-util-misc"
-
 /*  external dependencies  */
 import OpenAI                        from "openai"
 import Anthropic                     from "@anthropic-ai/sdk"
 import { GoogleGenAI }               from "@google/genai"
 import { Ollama, type ListResponse } from "ollama"
 import * as Transformers             from "@huggingface/transformers"
+
+/*  internal dependencies  */
+import * as util                     from "./speechflow-util-misc"
 
 /*  own utility types  */
 export type LLMCompleteMessage = {
@@ -92,6 +92,50 @@ export class LLM extends EventEmitter {
         this.emit("log", level, message)
     }
 
+    /*  initialize the HuggingFace Transformers pipeline  */
+    private async openTransformers (): Promise<void> {
+        /*  track download progress when instantiating Transformers pipeline  */
+        const progressState = new Map<string, number>()
+        const progressCallback: Transformers.ProgressCallback = (progress: any) => {
+            let artifact = this.config.model
+            if (typeof progress.file === "string")
+                artifact += `:${progress.file}`
+            let percent = 0
+            if (typeof progress.loaded === "number" && typeof progress.total === "number")
+                percent = (progress.loaded / progress.total) * 100
+            else if (typeof progress.progress === "number")
+                percent = progress.progress
+            if (percent > 0)
+                progressState.set(artifact, percent)
+        }
+        const interval = setInterval(() => {
+            for (const [ artifact, percent ] of progressState) {
+                this.log("info", `LLM: downloaded ${percent.toFixed(2)}% of artifact "${artifact}"`)
+                if (percent >= 100.0)
+                    progressState.delete(artifact)
+            }
+        }, 1000)
+
+        /*  instantiate HuggingFace Transformers text generation pipeline  */
+        try {
+            const pipelinePromise = Transformers.pipeline("text-generation", this.config.model, {
+                ...(this.config.cacheDir !== "" ? { cache_dir: this.config.cacheDir } : {}),
+                dtype:             "q4",
+                device:            "auto",
+                progress_callback: progressCallback
+            })
+            this.transformer = await pipelinePromise
+        }
+        catch (err) {
+            throw new Error(`failed to instantiate HuggingFace Transformers pipeline: ${err}`, { cause: err })
+        }
+        finally {
+            clearInterval(interval)
+        }
+        if (this.transformer === null)
+            throw new Error("failed to instantiate HuggingFace Transformers pipeline")
+    }
+
     /*  initialize the LLM client  */
     async open (): Promise<void> {
         if (this.initialized)
@@ -144,7 +188,8 @@ export class LLM extends EventEmitter {
             catch (err) {
                 throw new Error(`failed to connect to Ollama API at ${this.config.api}: ${err}`, { cause: err })
             }
-            const exists = models.models.some((m) => m.name === this.config.model)
+            const exists = models.models.some((m) =>
+                m.name === this.config.model || m.name === `${this.config.model}:latest`)
             if (!exists) {
                 this.log("info", `LLM: model "${this.config.model}" still not present in Ollama -- ` +
                     "automatically downloading model")
@@ -184,46 +229,7 @@ export class LLM extends EventEmitter {
                 this.log("warning", `LLM: unexpected Ollama model load response: "${response.done_reason}"`)
         }
         else if (this.config.provider === "transformers") {
-            /*  track download progress when instantiating Transformers pipeline  */
-            const progressState = new Map<string, number>()
-            const progressCallback: Transformers.ProgressCallback = (progress: any) => {
-                let artifact = this.config.model
-                if (typeof progress.file === "string")
-                    artifact += `:${progress.file}`
-                let percent = 0
-                if (typeof progress.loaded === "number" && typeof progress.total === "number")
-                    percent = (progress.loaded / progress.total) * 100
-                else if (typeof progress.progress === "number")
-                    percent = progress.progress
-                if (percent > 0)
-                    progressState.set(artifact, percent)
-            }
-            const interval = setInterval(() => {
-                for (const [ artifact, percent ] of progressState) {
-                    this.log("info", `LLM: downloaded ${percent.toFixed(2)}% of artifact "${artifact}"`)
-                    if (percent >= 100.0)
-                        progressState.delete(artifact)
-                }
-            }, 1000)
-
-            /*  instantiate HuggingFace Transformers text generation pipeline  */
-            try {
-                const pipelinePromise = Transformers.pipeline("text-generation", this.config.model, {
-                    ...(this.config.cacheDir !== "" ? { cache_dir: this.config.cacheDir } : {}),
-                    dtype:             "q4",
-                    device:            "auto",
-                    progress_callback: progressCallback
-                })
-                this.transformer = await pipelinePromise
-            }
-            catch (err) {
-                throw new Error(`failed to instantiate HuggingFace Transformers pipeline: ${err}`, { cause: err })
-            }
-            finally {
-                clearInterval(interval)
-            }
-            if (this.transformer === null)
-                throw new Error("failed to instantiate HuggingFace Transformers pipeline")
+            await this.openTransformers()
         }
         else {
             const exhaustive: never = this.config.provider
@@ -232,6 +238,70 @@ export class LLM extends EventEmitter {
         this.log("info", `LLM: initialized ${this.config.provider} client ` +
             `(${this.config.api !== "" ? `api: ${this.config.api}, ` : ""}model: ${this.config.model})`)
         this.initialized = true
+    }
+
+    /*  perform a completion via Google  */
+    private async completeGoogle (messages: LLMCompleteMessage[]): Promise<string> {
+        if (!this.google)
+            throw new Error("Google client not available")
+
+        /*  convert messages for Google API  */
+        const systemInstruction =
+            messages.find((m) => m.role === "system")?.content
+        const contents =
+            messages.filter((m) => m.role !== "system").map((m) => ({
+                role:  m.role === "assistant" ? "model" : "user",
+                parts: [ { text: m.content } ]
+            }))
+
+        /*  perform Google chat completion  */
+        const response = await this.google.models.generateContent({
+            model:    this.config.model,
+            contents,
+            config: {
+                maxOutputTokens: this.config.maxTokens,
+                temperature:     this.config.temperature,
+                ...(systemInstruction ? { systemInstruction } : {}),
+                ...(!this.config.thinking ? { thinkingConfig: { thinkingBudget: 0 } } : {})
+            }
+        }).catch((err) => {
+            throw new Error(`failed to perform Google chat completion: ${err}`, { cause: err })
+        })
+        const content = response?.text
+        if (!content)
+            throw new Error("Google API returned empty content")
+        return content
+    }
+
+    /*  perform a completion via HuggingFace Transformers  */
+    private async completeTransformers (messages: LLMCompleteMessage[]): Promise<string> {
+        if (!this.transformer)
+            throw new Error("HuggingFace Transformers pipeline not available")
+
+        /*  perform HuggingFace Transformers text generation  */
+        const result = await this.transformer(messages, {
+            max_new_tokens:  this.config.maxTokens,
+            temperature:     this.config.temperature,
+            do_sample:       true
+        }).catch((err) => {
+            throw new Error(`failed to perform HuggingFace Transformers text generation: ${err}`, { cause: err })
+        })
+        const single = Array.isArray(result) ? result[0] : result
+        const generatedText = (single as Transformers.TextGenerationOutput[number]).generated_text
+        const messageContent = typeof generatedText === "string" ?
+            generatedText :
+            generatedText.at(-1)?.content
+
+        /*  flatten the potentially multi-modal message content into plain text  */
+        const content = typeof messageContent === "string" ?
+            messageContent :
+            messageContent
+                ?.filter((part) => part.type === "text")
+                .map((part) => part.text as string)
+                .join("")
+        if (!content)
+            throw new Error("HuggingFace Transformers API returned empty content")
+        return content
     }
 
     /*  perform a completion  */
@@ -285,41 +355,13 @@ export class LLM extends EventEmitter {
             }).catch((err) => {
                 throw new Error(`failed to perform Anthropic chat completion: ${err}`, { cause: err })
             })
-            const content = message?.content?.[0]
-            if (!content || content.type !== "text")
-                throw new Error("Anthropic API returned empty or non-text content")
+            const content = message?.content?.find((block) => block.type === "text")
+            if (!content?.text)
+                throw new Error("Anthropic API returned no text content")
             return content.text
         }
         else if (this.config.provider === "google") {
-            if (!this.google)
-                throw new Error("Google client not available")
-
-            /*  convert messages for Google API  */
-            const systemInstruction =
-                messages.find((m) => m.role === "system")?.content
-            const contents =
-                messages.filter((m) => m.role !== "system").map((m) => ({
-                    role:  m.role === "assistant" ? "model" : "user",
-                    parts: [ { text: m.content } ]
-                }))
-
-            /*  perform Google chat completion  */
-            const response = await this.google.models.generateContent({
-                model:    this.config.model,
-                contents,
-                config: {
-                    maxOutputTokens: this.config.maxTokens,
-                    temperature:     this.config.temperature,
-                    ...(systemInstruction ? { systemInstruction } : {}),
-                    ...(!this.config.thinking ? { thinkingConfig: { thinkingBudget: 0 } } : {})
-                }
-            }).catch((err) => {
-                throw new Error(`failed to perform Google chat completion: ${err}`, { cause: err })
-            })
-            const content = response?.text
-            if (!content)
-                throw new Error("Google API returned empty content")
-            return content
+            return this.completeGoogle(messages)
         }
         else if (this.config.provider === "ollama") {
             if (!this.ollama)
@@ -344,33 +386,7 @@ export class LLM extends EventEmitter {
             return content
         }
         else if (this.config.provider === "transformers") {
-            if (!this.transformer)
-                throw new Error("HuggingFace Transformers pipeline not available")
-
-            /*  perform HuggingFace Transformers text generation  */
-            const result = await this.transformer(messages, {
-                max_new_tokens:  this.config.maxTokens,
-                temperature:     this.config.temperature,
-                do_sample:       true
-            }).catch((err) => {
-                throw new Error(`failed to perform HuggingFace Transformers text generation: ${err}`, { cause: err })
-            })
-            const single = Array.isArray(result) ? result[0] : result
-            const generatedText = (single as Transformers.TextGenerationOutput[number]).generated_text
-            const messageContent = typeof generatedText === "string" ?
-                generatedText :
-                generatedText.at(-1)?.content
-
-            /*  flatten the potentially multi-modal message content into plain text  */
-            const content = typeof messageContent === "string" ?
-                messageContent :
-                messageContent
-                    ?.filter((part) => part.type === "text")
-                    .map((part) => part.text as string)
-                    .join("")
-            if (!content)
-                throw new Error("HuggingFace Transformers API returned empty content")
-            return content
+            return this.completeTransformers(messages)
         }
         else {
             const exhaustive: never = this.config.provider

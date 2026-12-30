@@ -11,7 +11,7 @@ import Stream from "node:stream"
 import { DateTime }                        from "luxon"
 import {
     VBANServer, VBANAudioPacket,
-    EBitsResolutions, ECodecs
+    EBitsResolutions, ECodecs, VBAN_DATA_MAX_SIZE
 } from "vban"
 
 /*  internal dependencies  */
@@ -33,7 +33,6 @@ export default class SpeechFlowNodeXIOVBAN extends SpeechFlowNode {
     /*  internal state  */
     private server:        VBANServer                        | null = null
     private chunkQueue:    util.AsyncQueue<SpeechFlowChunk> | null = null
-    private frameCounter                                            = 0
     private targetAddress                                           = ""
     private targetPort                                              = 0
 
@@ -54,7 +53,7 @@ export default class SpeechFlowNodeXIOVBAN extends SpeechFlowNode {
             throw new Error("VBAN node requires either listen or connect mode")
         if (this.params.mode === "r" && this.params.listen === "")
             throw new Error("VBAN read mode requires a listen address")
-        if (this.params.mode === "w" && this.params.connect === "")
+        if (this.params.mode !== "r" && this.params.connect === "")
             throw new Error("VBAN write mode requires a connect address")
 
         /*  VBAN only handles audio  */
@@ -109,7 +108,7 @@ export default class SpeechFlowNodeXIOVBAN extends SpeechFlowNode {
         }
 
         /*  handle incoming VBAN packets  */
-        this.server.on("message", (packet: any, sender: { address: string, port: number }) => {
+        this.server.on("message", (packet) => {
             if (this.params.mode === "w")
                 return
 
@@ -160,7 +159,7 @@ export default class SpeechFlowNodeXIOVBAN extends SpeechFlowNode {
                     const value = ((b2 << 16) | (b1 << 8) | b0) & 0xFFFFFF
                     const signed = value > 0x7FFFFF ? value - 0x1000000 : value
                     const sample = (signed / 0x800000) * 32768
-                    audioBuffer.writeInt16LE(Math.round(sample), i * 2)
+                    audioBuffer.writeInt16LE(Math.min(32767, Math.round(sample)), i * 2)
                 }
             }
             else if (bitResolution === EBitsResolutions.VBAN_DATATYPE_INT32) {
@@ -170,7 +169,7 @@ export default class SpeechFlowNodeXIOVBAN extends SpeechFlowNode {
                 for (let i = 0; i < samples; i++) {
                     const value = data.readInt32LE(i * 4)
                     const sample = (value / 0x80000000) * 32768
-                    audioBuffer.writeInt16LE(Math.round(sample), i * 2)
+                    audioBuffer.writeInt16LE(Math.min(32767, Math.round(sample)), i * 2)
                 }
             }
             else if (bitResolution === EBitsResolutions.VBAN_DATATYPE_FLOAT32) {
@@ -200,10 +199,10 @@ export default class SpeechFlowNodeXIOVBAN extends SpeechFlowNode {
             }
 
             /*  handle channel conversion if needed  */
-            const channels = packet.nbChannel + 1
+            const channels = packet.nbChannel
             if (channels > 1 && this.config.audioChannels === 1) {
                 /*  downmix to mono  */
-                const samples = audioBuffer.length / 2 / channels
+                const samples = Math.floor(audioBuffer.length / 2 / channels)
                 const monoBuffer = Buffer.alloc(samples * 2)
                 for (let i = 0; i < samples; i++) {
                     let sum = 0
@@ -241,7 +240,6 @@ export default class SpeechFlowNodeXIOVBAN extends SpeechFlowNode {
 
         /*  create duplex stream  */
         const self = this
-        const reads = new util.PromiseSet<void>()
         this.stream = new Stream.Duplex({
             writableObjectMode: true,
             readableObjectMode: true,
@@ -271,49 +269,32 @@ export default class SpeechFlowNodeXIOVBAN extends SpeechFlowNode {
                     return
                 }
 
-                /*  calculate number of samples  */
-                const bytesPerSample = self.config.audioBitDepth / 8
-                const nbSample = (audioBuffer.length / bytesPerSample / self.config.audioChannels) - 1
-                if (nbSample < 0 || nbSample > 255)
-                    self.log("warning", `VBAN nbSample out of range: ${nbSample} (clamped to 0-255)`)
+                /*  determine packet size (VBAN allows a maximum of 256 samples per packet)  */
+                const bytesPerFrame   = (self.config.audioBitDepth / 8) * self.config.audioChannels
+                const framesPerPacket = Math.min(256, Math.floor(VBAN_DATA_MAX_SIZE / bytesPerFrame))
+                const bytesPerPacket  = framesPerPacket * bytesPerFrame
 
-                /*  create VBAN audio packet  */
-                const packet = new VBANAudioPacket({
-                    streamName:    self.params.stream,
-                    srIndex:       sampleRateIndex,
-                    nbSample:      Math.min(255, Math.max(0, nbSample)),
-                    nbChannel:     self.config.audioChannels - 1,
-                    bitResolution: EBitsResolutions.VBAN_DATATYPE_INT16,
-                    codec:         ECodecs.VBAN_CODEC_PCM,
-                    frameCounter:  self.frameCounter++ & 0xFFFFFFFF
-                }, audioBuffer)
-
-                /*  send packet  */
-                self.server!.send(packet, self.targetPort, self.targetAddress)
+                /*  send audio buffer as a sequence of VBAN audio packets  */
+                const sendPackets = async () => {
+                    for (let i = 0; i + bytesPerFrame <= audioBuffer.length; i += bytesPerPacket) {
+                        const data = audioBuffer.subarray(i, i + bytesPerPacket)
+                        const packet = new VBANAudioPacket({
+                            streamName:    self.params.stream,
+                            sr:            self.config.audioSampleRate,
+                            srIndex:       sampleRateIndex,
+                            nbSample:      Math.floor(data.length / bytesPerFrame),
+                            nbChannel:     self.config.audioChannels,
+                            bitResolution: EBitsResolutions.VBAN_DATATYPE_INT16,
+                            codec:         ECodecs.VBAN_CODEC_PCM
+                        }, data)
+                        await self.server!.send(packet, self.targetPort, self.targetAddress)
+                    }
+                }
+                sendPackets()
                     .then(() => callback())
                     .catch((err: Error) => callback(err))
             },
-            async final (callback) {
-                await reads.awaitAll()
-                callback()
-            },
-            read (size: number) {
-                if (self.params.mode === "w") {
-                    self.log("error", "read operation on write-only node")
-                    this.push(null)
-                    return
-                }
-                if (self.chunkQueue === null)
-                    return
-                const queue = self.chunkQueue
-                reads.add(queue.read().then((chunk) => {
-                    this.push(chunk, "binary")
-                }).catch((err: Error) => {
-                    self.log("warning", `read on chunk queue operation failed: ${err}`)
-                    if (queue.destroyed)
-                        this.push(null)
-                }))
-            }
+            ...util.createChunkQueueReader(self.chunkQueue!, self.params.mode, (level, msg) => { self.log(level, msg) })
         })
     }
 

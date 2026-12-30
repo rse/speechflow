@@ -4,16 +4,13 @@
 **  Licensed under GPL 3.0 <https://spdx.org/licenses/GPL-3.0-only>
 */
 
-/*  standard dependencies  */
-import Stream                       from "node:stream"
-
 /*  external dependencies  */
 import { TranslationServiceClient } from "@google-cloud/translate"
 import * as arktype                 from "arktype"
 
 /*  internal dependencies  */
-import SpeechFlowNode, { SpeechFlowChunk } from "./speechflow-node"
-import * as util                           from "./speechflow-util"
+import SpeechFlowNode from "./speechflow-node"
+import * as util      from "./speechflow-util"
 
 /*  SpeechFlow node for Google Translate text-to-text translations  */
 export default class SpeechFlowNodeT2TGoogle extends SpeechFlowNode {
@@ -34,7 +31,7 @@ export default class SpeechFlowNodeT2TGoogle extends SpeechFlowNode {
             dst: { type: "string", pos: 1, val: "en", match: /^(?:de|en|fr|it)$/ }
         })
 
-        /*  validate API key and project  */
+        /*  validate API key  */
         if (this.params.key === "")
             throw new Error("Google Cloud API credentials JSON key is required")
 
@@ -86,35 +83,11 @@ export default class SpeechFlowNodeT2TGoogle extends SpeechFlowNode {
         })
 
         /*  establish a transform stream and connect it to Google Translate  */
-        const self = this
-        this.stream = new Stream.Transform({
-            readableObjectMode: true,
-            writableObjectMode: true,
-            decodeStrings:      false,
-            highWaterMark:      1,
-            transform (chunk: SpeechFlowChunk, encoding, callback) {
-                if (Buffer.isBuffer(chunk.payload))
-                    callback(new Error("invalid chunk payload type"))
-                else if (chunk.payload === "") {
-                    this.push(chunk)
-                    callback()
-                }
-                else {
-                    self.log("info", `receive text (${chunk.kind}): "${chunk.payload}"`)
-                    translate(chunk.payload).then((payload) => {
-                        self.log("info", `send text (${chunk.kind}): "${payload}"`)
-                        const chunkNew = chunk.clone()
-                        chunkNew.payload = payload
-                        this.push(chunkNew)
-                        callback()
-                    }).catch((error: unknown) => {
-                        callback(util.ensureError(error))
-                    })
-                }
-            },
-            final (callback) {
-                callback()
-            }
+        this.stream = util.createTransformStreamForText(async (text, { kind }) => {
+            this.log("info", `receive text (${kind}): "${text}"`)
+            const payload = await translate(text)
+            this.log("info", `send text (${kind}): "${payload}"`)
+            return payload
         })
     }
 
@@ -135,3 +108,4 @@ export default class SpeechFlowNodeT2TGoogle extends SpeechFlowNode {
         }
     }
 }
+

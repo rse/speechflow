@@ -4,17 +4,13 @@
 **  Licensed under GPL 3.0 <https://spdx.org/licenses/GPL-3.0-only>
 */
 
-/*  standard dependencies  */
-import Stream from "node:stream"
-
 /*  external dependencies  */
 import OpenAI         from "openai"
-import { Duration }   from "luxon"
 import SpeexResampler from "speex-resampler"
 
 /*  internal dependencies  */
-import SpeechFlowNode, { SpeechFlowChunk } from "./speechflow-node"
-import * as util                           from "./speechflow-util"
+import SpeechFlowNode from "./speechflow-node"
+import * as util      from "./speechflow-util"
 
 /*  SpeechFlow node for OpenAI text-to-speech conversion  */
 export default class SpeechFlowNodeT2AOpenAI extends SpeechFlowNode {
@@ -65,8 +61,8 @@ export default class SpeechFlowNodeT2AOpenAI extends SpeechFlowNode {
             timeout: 60000
         })
 
-        /*  establish resampler from OpenAI's 24Khz PCM output
-            to our standard audio sample rate (48KHz)  */
+        /*  establish resampler from OpenAI's 24kHz PCM output
+            to our standard audio sample rate (48kHz)  */
         this.resampler = new SpeexResampler(1, 24000, this.config.audioSampleRate, 7)
 
         /*  perform text-to-speech operation with OpenAI API  */
@@ -86,82 +82,12 @@ export default class SpeechFlowNodeT2AOpenAI extends SpeechFlowNode {
             this.log("info", `OpenAI TTS: received audio (buffer length: ${buffer.byteLength})`)
 
             /*  resample from 24kHz to 48kHz  */
-            const bufferResampled = this.resampler!.processChunk(buffer)
-            this.log("info", `OpenAI TTS: forwarding resampled audio (buffer length: ${bufferResampled.byteLength})`)
-            return bufferResampled
+            return this.resampler!.processChunk(buffer)
         }
 
         /*  create transform stream and connect it to the OpenAI API  */
-        const self = this
-        this.stream = new Stream.Transform({
-            writableObjectMode: true,
-            readableObjectMode: true,
-            decodeStrings:      false,
-            highWaterMark:      1,
-            async transform (chunk: SpeechFlowChunk, encoding, callback) {
-                if (self.closing)
-                    callback(new Error("stream already destroyed"))
-                else if (Buffer.isBuffer(chunk.payload))
-                    callback(new Error("invalid chunk payload type"))
-                else if (chunk.payload === "")
-                    callback()
-                else {
-                    let callbackCalled = false
-                    let processTimeout: ReturnType<typeof setTimeout> | null = setTimeout(() => {
-                        processTimeout = null
-                        if (!callbackCalled) {
-                            callbackCalled = true
-                            callback(new Error("OpenAI TTS API timeout"))
-                        }
-                    }, 60 * 1000)
-                    const clearProcessTimeout = () => {
-                        if (processTimeout !== null) {
-                            clearTimeout(processTimeout)
-                            processTimeout = null
-                        }
-                    }
-                    try {
-                        if (self.closing) {
-                            clearProcessTimeout()
-                            callbackCalled = true
-                            callback(new Error("stream destroyed during processing"))
-                            return
-                        }
-                        const buffer = await textToSpeech(chunk.payload as string)
-                        clearProcessTimeout()
-                        if (callbackCalled)
-                            return
-                        callbackCalled = true
-                        if (self.closing) {
-                            callback(new Error("stream destroyed during processing"))
-                            return
-                        }
-
-                        /*  calculate actual audio duration from PCM buffer size  */
-                        const durationMs = util.audioBufferDuration(buffer,
-                            self.config.audioSampleRate, self.config.audioBitDepth) * 1000
-
-                        /*  create new chunk with recalculated timestamps  */
-                        const chunkNew = chunk.clone()
-                        chunkNew.type         = "audio"
-                        chunkNew.payload      = buffer
-                        chunkNew.timestampEnd = Duration.fromMillis(chunkNew.timestampStart.toMillis() + durationMs)
-                        this.push(chunkNew)
-                        callback()
-                    }
-                    catch (error) {
-                        clearProcessTimeout()
-                        if (callbackCalled)
-                            return
-                        callbackCalled = true
-                        callback(util.ensureError(error, "OpenAI TTS processing failed"))
-                    }
-                }
-            },
-            final (callback) {
-                callback()
-            }
-        })
+        this.stream = util.createTransformStreamForTextToSpeech(this, "OpenAI TTS",
+            () => this.closing, textToSpeech)
     }
 
     /*  close node  */
@@ -182,7 +108,7 @@ export default class SpeechFlowNodeT2AOpenAI extends SpeechFlowNode {
         }
 
         /*  destroy OpenAI API  */
-        if (this.openai !== null)
-            this.openai = null
+        this.openai = null
     }
 }
+

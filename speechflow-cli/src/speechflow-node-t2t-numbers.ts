@@ -4,9 +4,6 @@
 **  Licensed under GPL 3.0 <https://spdx.org/licenses/GPL-3.0-only>
 */
 
-/*  standard dependencies  */
-import Stream   from "node:stream"
-
 /*  external dependencies  */
 import { toCardinal as toCardinalDE } from "n2words/de"
 import { toCardinal as toCardinalEN } from "n2words/en"
@@ -14,8 +11,8 @@ import { toCardinal as toCardinalFR } from "n2words/fr"
 import { toCardinal as toCardinalIT } from "n2words/it"
 
 /*  internal dependencies  */
-import SpeechFlowNode, { SpeechFlowChunk } from "./speechflow-node"
-import * as util                           from "./speechflow-util"
+import SpeechFlowNode from "./speechflow-node"
+import * as util      from "./speechflow-util"
 
 /*  language-specific number conventions  */
 type Language = "de" | "en" | "fr" | "it"
@@ -80,29 +77,7 @@ export default class SpeechFlowNodeT2TNumbers extends SpeechFlowNode {
             })
 
         /*  establish a transform stream and connect it to number spellout  */
-        this.stream = new Stream.Transform({
-            readableObjectMode: true,
-            writableObjectMode: true,
-            decodeStrings:      false,
-            highWaterMark:      1,
-            transform (chunk: SpeechFlowChunk, encoding, callback) {
-                if (Buffer.isBuffer(chunk.payload))
-                    callback(new Error("invalid chunk payload type"))
-                else if (chunk.payload === "") {
-                    this.push(chunk)
-                    callback()
-                }
-                else {
-                    const chunkNew = chunk.clone()
-                    chunkNew.payload = spellout(chunk.payload)
-                    this.push(chunkNew)
-                    callback()
-                }
-            },
-            final (callback) {
-                callback()
-            }
-        })
+        this.stream = util.createTransformStreamForText(spellout)
     }
 
     /*  close node  */

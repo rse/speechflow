@@ -51,7 +51,6 @@ class AsyncQueue<T> {
                 if (v === undefined || v === null)
                     return
                 yield v
-                continue
             }
             else {
                 const it = await new Promise<IteratorResult<T>>((resolve) => { this.resolvers.push(resolve) })
@@ -112,7 +111,7 @@ export default class SpeechFlowNodeA2TAmazon extends SpeechFlowNode {
             throw new Error("Amazon Transcribe node currently supports PCM-S16LE audio only")
 
         /*  clear destruction flag  */
-        this.closing             = false
+        this.closing              = false
         this.clientStreamStarting = false
 
         /*  create queue for results  */
@@ -130,14 +129,14 @@ export default class SpeechFlowNodeA2TAmazon extends SpeechFlowNode {
             }
         })
 
-        /*  create an AudioStream for Amazon Transcribe  */
+        /*  create the audio queue and an AudioStream factory for Amazon Transcribe (one stream per connection)  */
         this.audioQueue = new AsyncQueue<Uint8Array>()
         const audioQueue = this.audioQueue
-        const audioStream = (async function * (q: AsyncQueue<Uint8Array>): AsyncIterable<AudioStream> {
+        const createAudioStream = async function * (q: AsyncQueue<Uint8Array>): AsyncIterable<AudioStream> {
             for await (const chunk of q) {
                 yield { AudioEvent: { AudioChunk: chunk } }
             }
-        })(audioQueue)
+        }
 
         /*  provide a self-reference for use in callbacks below  */
         const self = this
@@ -155,7 +154,7 @@ export default class SpeechFlowNodeA2TAmazon extends SpeechFlowNode {
                     ...(this.params.interim ? { PartialResultsStability: "low" } : {}),
                     MediaEncoding: "pcm",
                     MediaSampleRateHertz: this.config.audioSampleRate,
-                    AudioStream: audioStream,
+                    AudioStream: createAudioStream(audioQueue)
                 })
                 const response = await this.client!.send(command)
                 const stream = response.TranscriptResultStream
@@ -178,15 +177,11 @@ export default class SpeechFlowNodeA2TAmazon extends SpeechFlowNode {
                             continue
                         if (result.IsPartial && !this.params.interim)
                             continue
-                        const text    = alt.Transcript ?? ""
+                        const text    = alt.Transcript
                         const kind    = result.IsPartial ? "intermediate" : "final"
                         const tsStart = Duration.fromMillis((result.StartTime ?? 0) * 1000).plus(this.timeZeroOffset)
                         const tsEnd   = Duration.fromMillis((result.EndTime   ?? 0) * 1000).plus(this.timeZeroOffset)
-                        const metas = metastore.fetch(tsStart, tsEnd)
-                        const meta = metas.toReversed().reduce((prev: Map<string, any>, curr: Map<string, any>) => {
-                            curr.forEach((val, key) => { prev.set(key, val) })
-                            return prev
-                        }, new Map<string, any>())
+                        const meta = util.fetchMeta(metastore, tsStart, tsEnd)
                         if (this.params.interim) {
                             const words: { word: string, start: Duration, end: Duration }[] = []
                             for (const item of alt.Items ?? []) {
@@ -266,27 +261,8 @@ export default class SpeechFlowNodeA2TAmazon extends SpeechFlowNode {
                 callback()
             },
             read (size) {
-                if (self.closing || self.queue === null) {
-                    this.push(null)
-                    return
-                }
-                reads.add(self.queue.read().then((chunk) => {
-                    if (self.closing || self.queue === null) {
-                        this.push(null)
-                        return
-                    }
-                    if (chunk === null) {
-                        self.log("info", "received EOF signal")
-                        this.push(null)
-                    }
-                    else {
-                        self.log("debug", `received data (${chunk.payload.length} bytes)`)
-                        this.push(chunk)
-                    }
-                }).catch((error: unknown) => {
-                    if (!self.closing && self.queue !== null)
-                        self.log("error", `queue read error: ${util.ensureError(error).message}`)
-                }))
+                util.pushFromQueue(this, reads, () => self.closing ? null : self.queue,
+                    (level, msg) => self.log(level, msg))
             }
         })
     }

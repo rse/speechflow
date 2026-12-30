@@ -57,7 +57,7 @@ export default class SpeechFlowNodeT2TTranslate extends SpeechFlowNode {
                 { role: "assistant", content: "Ich liebe meine Frau." },
                 { role: "user",      content: "The weather is wonderful." },
                 { role: "assistant", content: "Das Wetter ist wunderschön." },
-                { role: "user",      content: "The life is awesome." },
+                { role: "user",      content: "Life is awesome." },
                 { role: "assistant", content: "Das Leben ist einfach großartig." }
             ]
         },
@@ -94,7 +94,7 @@ export default class SpeechFlowNodeT2TTranslate extends SpeechFlowNode {
                 { role: "user",      content: "Das Wetter ist wunderschön." },
                 { role: "assistant", content: "The weather is wonderful." },
                 { role: "user",      content: "Das Leben ist einfach großartig." },
-                { role: "assistant", content: "The life is awesome." }
+                { role: "assistant", content: "Life is awesome." }
             ]
         }
     }

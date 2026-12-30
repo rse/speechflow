@@ -5,6 +5,7 @@
 */
 
 /*  standard dependencies  */
+import path                                from "node:path"
 import Stream                              from "node:stream"
 
 /*  internal dependencies  */
@@ -102,6 +103,7 @@ export default class SpeechFlowNodeT2TProofread extends SpeechFlowNode {
             api:         this.params.api,
             model:       this.params.model,
             key:         this.params.key,
+            cacheDir:    path.join(this.config.cacheDir, "transformers"),
             temperature: 0.7
         })
         this.llm.on("log", (level: string, message: string) => {
@@ -190,3 +192,4 @@ export default class SpeechFlowNodeT2TProofread extends SpeechFlowNode {
         }
     }
 }
+

@@ -34,14 +34,14 @@ class AudioFiller extends EventEmitter {
         return super.on(event, listener)
     }
 
-    /*  convert fractional samples from duration  */
+    /*  convert duration to fractional samples  */
     private samplesFromDuration (duration: Duration): number {
         const seconds = duration.as("seconds")
         const samples = seconds * this.sampleRate
         return samples
     }
 
-    /*  convert duration to fractional samples  */
+    /*  convert fractional samples to duration  */
     private durationFromSamples (samples: number): Duration {
         const seconds = samples / this.sampleRate
         return Duration.fromObject({ seconds })
@@ -137,9 +137,7 @@ export default class SpeechFlowNodeA2AFiller extends SpeechFlowNode {
         super(id, cfg, opts, args)
 
         /*  declare node configuration parameters  */
-        this.configure({
-            segment: { type: "number", val: 50, pos: 0, match: (n: number) => n >= 10 && n <= 1000 }
-        })
+        this.configure({})
 
         /*  declare node input/output format  */
         this.input  = "audio"
@@ -156,7 +154,7 @@ export default class SpeechFlowNodeA2AFiller extends SpeechFlowNode {
         this.sendQueue = new util.AsyncQueue<SpeechFlowChunk | null>()
 
         /*  shift chunks from filler to send queue  */
-        this.filler.on("chunk", (chunk, type) => {
+        this.filler.on("chunk", (chunk) => {
             this.sendQueue?.write(chunk)
         })
 
@@ -191,16 +189,8 @@ export default class SpeechFlowNodeA2AFiller extends SpeechFlowNode {
 
                 /*  signal end of stream  */
                 if (self.filler !== null && self.sendQueue !== null) {
-                    /*  optionally emit trailing silence
-                        (we have to wait for its internal "emit" operation to happen)  */
+                    /*  optionally emit trailing silence  */
                     self.filler.done()
-                    await util.sleep(10)
-
-                    /*  re-check after await (close() may have run during sleep)  */
-                    if (self.closing || self.sendQueue === null) {
-                        callback()
-                        return
-                    }
 
                     /*  signal end of stream  */
                     self.sendQueue.write(null)
@@ -209,8 +199,7 @@ export default class SpeechFlowNodeA2AFiller extends SpeechFlowNode {
                 /*  await all read operations  */
                 await reads.awaitAll()
 
-                /*  signal end of streaming  */
-                this.push(null)
+                /*  NOTICE: do not push null here -- the queued EOF marker ends the readable side  */
                 callback()
             },
             read (size) {

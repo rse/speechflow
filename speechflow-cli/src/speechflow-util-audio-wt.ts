@@ -38,7 +38,7 @@ interface CaptureReadyMessage {
 interface CaptureCompleteMessage {
     type: "capture-complete"
     chunkId: string
-    data: number[]
+    data: Float32Array
 }
 
 /*  audio source node  */
@@ -73,7 +73,7 @@ class AudioSourceProcessor extends AudioWorkletProcessor {
         const output = outputs[0]
         if (!output || output.length === 0)
             return true
-        const frameCount = output[0].length
+        const frameCount   = output[0].length
         const channelCount = output.length
 
         /*  get current chunk if we don't have one  */
@@ -129,7 +129,7 @@ class AudioSourceProcessor extends AudioWorkletProcessor {
 class AudioCaptureProcessor extends AudioWorkletProcessor {
     /*  internal state  */
     private static readonly CAPTURE_TTL = 30 * 1000
-    private activeCaptures = new Map<string, { data: number[], expectedSamples: number, createdAt: number }>()
+    private activeCaptures = new Map<string, { data: Float32Array<ArrayBuffer>, offset: number, createdAt: number }>()
 
     /*  node construction  */
     constructor () {
@@ -141,8 +141,8 @@ class AudioCaptureProcessor extends AudioWorkletProcessor {
             if (type === "start-capture") {
                 const chunkId = event.data.chunkId
                 this.activeCaptures.set(chunkId, {
-                    data: [],
-                    expectedSamples: event.data.expectedSamples,
+                    data:      new Float32Array(event.data.expectedSamples),
+                    offset:    0,
                     createdAt: Date.now()
                 })
 
@@ -172,7 +172,7 @@ class AudioCaptureProcessor extends AudioWorkletProcessor {
         const input = inputs[0]
         if (!input || input.length === 0 || this.activeCaptures.size === 0)
             return true
-        const frameCount = input[0].length
+        const frameCount   = input[0].length
         const channelCount = input.length
 
         /*  evict stale captures (TTL safety net)  */
@@ -189,16 +189,17 @@ class AudioCaptureProcessor extends AudioWorkletProcessor {
             /*  convert planar to interleaved  */
             for (let frame = 0; frame < frameCount; frame++)
                 for (let ch = 0; ch < channelCount; ch++)
-                    capture.data.push(input[ch][frame])
+                    if (capture.offset < capture.data.length)
+                        capture.data[capture.offset++] = input[ch][frame]
 
             /*  send back captured data  */
-            if (capture.data.length >= capture.expectedSamples) {
+            if (capture.offset >= capture.data.length) {
                 const message: CaptureCompleteMessage = {
                     type: "capture-complete",
                     chunkId,
-                    data: capture.data.slice(0, capture.expectedSamples)
+                    data: capture.data
                 }
-                this.port.postMessage(message)
+                this.port.postMessage(message, [ capture.data.buffer ])
                 this.activeCaptures.delete(chunkId)
             }
         }

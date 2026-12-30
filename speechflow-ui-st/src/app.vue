@@ -101,8 +101,6 @@
                         line-height: 1.3
                         padding-left:  0.20vw
                         padding-right: 0.20vw
-                        &.intermediate:last-child
-                            color: #ffe0c0
                         &.removed
                             opacity: 0
                 .cursor
@@ -117,12 +115,13 @@
 <script setup lang="ts">
 import { defineComponent }    from "vue"
 import { VueSpinnerGrid }     from "vue3-spinners"
-import { DateTime, Duration } from "luxon"
+import { DateTime }           from "luxon"
 import ReconnectingWebSocket  from "@opensumi/reconnecting-websocket"
 import * as anime             from "animejs"
 </script>
 
 <script lang="ts">
+/*  type of a displayed text chunk  */
 type TextChunk = {
     id:             string,
     timestamp:      DateTime,
@@ -131,14 +130,18 @@ type TextChunk = {
     removing:       boolean,
     removed:        boolean
 }
+
+/*  type of a text chunk received via WebSocket  */
 type SpeechFlowChunk = {
-    timestampStart: Duration,
-    timestampEnd:   Duration,
+    timestampStart: string,
+    timestampEnd:   string,
     kind:           "intermediate" | "final",
     type:           "text",
     payload:        string,
-    meta:           Map<string, unknown>
+    meta:           Record<string, unknown>
 }
+
+/*  the Vue component  */
 export default defineComponent({
     name: "app",
     components: {
@@ -146,6 +149,7 @@ export default defineComponent({
     },
     data: () => ({
         text: [] as TextChunk[],
+        ws: null as ReconnectingWebSocket | null,
         chunkIdCounter: 0,
         cleanupIntervalId: null as ReturnType<typeof setInterval> | null
     }),
@@ -159,7 +163,7 @@ export default defineComponent({
         this.cleanupIntervalId = setInterval(() => {
             for (const chunk of this.text) {
                 if (chunk.timestamp < DateTime.now().minus({ seconds: 10 }) && !chunk.removing && !chunk.removed) {
-                    const el = this.$refs[`chunk-${chunk.id}`] as HTMLSpanElement
+                    const el = (this.$refs[`chunk-${chunk.id}`] as HTMLSpanElement[] | undefined)?.[0]
                     if (!el)
                         continue
 
@@ -169,7 +173,7 @@ export default defineComponent({
                     anime.animate(el, {
                         opacity:    [ 1, 0 ],
                         duration:   2000,
-                        easing:     "easeOutQuad",
+                        ease:       "outQuad",
                         onComplete: () => {
                             /*  end removing  */
                             chunk.removing = false
@@ -180,7 +184,7 @@ export default defineComponent({
             }
         }, 500)
 
-        /*  connect to WebSocket API for receiving dashboard information  */
+        /*  connect to WebSocket API for receiving subtitle text chunks  */
         const ws = new ReconnectingWebSocket(urlWS.toString(), [], {
             reconnectionDelayGrowFactor: 1.3,
             maxReconnectionDelay:        4000,
@@ -188,15 +192,16 @@ export default defineComponent({
             connectionTimeout:           4000,
             minUptime:                   5000
         })
+        this.ws = ws
         ws.addEventListener("error", (ev) => {
             this.log("ERROR", `WebSocket error: ${ev.message}`)
         })
 
         /*  track connection open/close  */
-        ws.addEventListener("open", (ev) => {
+        ws.addEventListener("open", () => {
             this.log("INFO", "WebSocket connection established")
         })
-        ws.addEventListener("close", (ev) => {
+        ws.addEventListener("close", () => {
             this.log("INFO", "WebSocket connection destroyed")
         })
 
@@ -208,15 +213,15 @@ export default defineComponent({
                 chunk = JSON.parse(ev.data)
             }
             catch (error) {
-                this.log("ERROR", "Failed to parse WebSocket message", { error, data: ev.data })
+                this.log("ERROR", "Failed to parse WebSocket message", { error: String(error), data: ev.data })
                 return
             }
 
             /*  process text chunks  */
-            if (this.text.length > 0 && this.text[this.text.length - 1].kind === "intermediate") {
+            const lastChunk = this.text.at(-1)
+            if (lastChunk !== undefined && lastChunk.kind === "intermediate" && !lastChunk.removing && !lastChunk.removed) {
                 /*  override previous intermediate text chunk
                     with either another intermediate one or a final one  */
-                const lastChunk = this.text[this.text.length - 1]
                 lastChunk.text      = chunk.payload.split(/\s+/)
                 lastChunk.kind      = chunk.kind
                 lastChunk.timestamp = DateTime.now()
@@ -225,7 +230,7 @@ export default defineComponent({
                 /*  remove content in case all chunks were removed
                     (this way new next chunk starts at the left edge again
                     and the overall memory consumption is reduced)  */
-                if (this.text.every((chunk) => chunk.removed))
+                if (this.text.every((c) => c.removed))
                     this.text = []
 
                 /*  add new text chunk  */
@@ -251,6 +256,10 @@ export default defineComponent({
         if (this.cleanupIntervalId !== null) {
             clearInterval(this.cleanupIntervalId)
             this.cleanupIntervalId = null
+        }
+        if (this.ws !== null) {
+            this.ws.close()
+            this.ws = null
         }
     },
     methods: {
