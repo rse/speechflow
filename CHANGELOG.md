@@ -2,7 +2,7 @@
 ChangeLog
 =========
 
-2.5.2 (2026-12-30)
+2.6.0 (2026-12-30)
 ------------------
 
 - FEATURE [infr, othr]: add "t2a-kanti" node for tiny, embedded, local English text-to-speech
