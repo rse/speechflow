@@ -6,6 +6,7 @@ ChangeLog
 ------------------
 
 - FEATURE [infr, othr]: add "t2a-kanti" node for tiny, embedded, local English text-to-speech
+- BUGFIX [infr]: avoid crash on short option "-C" by no longer letting "node-pre-gyp" parse our arguments
 
 2.5.1 (2026-11-03)
 ------------------

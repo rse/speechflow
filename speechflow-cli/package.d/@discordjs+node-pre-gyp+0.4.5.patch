@@ -1,0 +1,13 @@
+diff --git a/node_modules/@discordjs/node-pre-gyp/lib/pre-binding.js b/node_modules/@discordjs/node-pre-gyp/lib/pre-binding.js
+index 1222409..b6a4fea 100644
+--- a/node_modules/@discordjs/node-pre-gyp/lib/pre-binding.js
++++ b/node_modules/@discordjs/node-pre-gyp/lib/pre-binding.js
+@@ -16,7 +16,7 @@ exports.find = (package_json_path, opts) => {
+ 	if (!existsSync(package_json_path)) {
+ 		throw new Error(`${package_json_path}does not exist`);
+ 	}
+-	const prog = new npg.Run({ package_json_path, argv: process.argv });
++	const prog = new npg.Run({ package_json_path, argv: [] });
+ 	prog.setBinaryHostProperty();
+ 	const { package_json } = prog;
+
