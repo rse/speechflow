@@ -25,7 +25,7 @@ SpeechFlow uses a modular node-based architecture with three main components:
 - **Audio-to-Audio (a2a)**: ffmpeg, wav, mute, meter, vad, gender, gain, filler, compressor, expander, rnnoise, gtcrn, speex, pitch
 - **Audio-to-Text (a2t)**: deepgram, amazon, openai, google
 - **Text-to-Text (t2t)**: deepl, google, amazon, subtitle, format, sentence, modify, numbers, profanity, opus, translate, proofread, summary
-- **Text-to-Audio (t2a)**: elevenlabs, kokoro, kitten, amazon, supertonic, openai, google
+- **Text-to-Audio (t2a)**: elevenlabs, kokoro, kitten, kanti, amazon, supertonic, openai, google
 - **Any-to-Any (x2x)**: filter, trace
 
 ## Development Commands

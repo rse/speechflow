@@ -70,6 +70,7 @@
         "@huggingface/hub":                     "2.17.10",
         "kokoro-js":                            "1.2.1",
         "kitten-tts-js":                        "0.1.2",
+        "kanti-tts":                            "1.0.0",
         "@ericedouard/vad-node-realtime":       "0.2.0",
         "osc-js":                               "2.4.1",
         "luxon":                                "3.7.2",
