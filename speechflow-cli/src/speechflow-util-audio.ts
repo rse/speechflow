@@ -22,7 +22,7 @@ export function audioBufferDuration (
 ) {
     /*  sanity check parameters  */
     if (!Buffer.isBuffer(buffer))
-        throw new Error("invalid input (Buffer expected)")
+        throw new TypeError("invalid input (Buffer expected)")
     if (sampleRate <= 0)
         throw new Error("sample rate must be positive")
     if (bitDepth <= 0 || bitDepth % 8 !== 0)

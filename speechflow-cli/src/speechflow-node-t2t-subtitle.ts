@@ -67,7 +67,7 @@ export default class SpeechFlowNodeT2TSubtitle extends SpeechFlowNode {
             /*  provide text-to-subtitle conversion  */
             const convert = async (chunk: SpeechFlowChunk) => {
                 if (typeof chunk.payload !== "string")
-                    throw new Error("chunk payload type must be string")
+                    throw new TypeError("chunk payload type must be string")
                 const convertSingle = (
                     start:       Duration,
                     end:         Duration,

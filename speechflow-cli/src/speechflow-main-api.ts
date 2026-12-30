@@ -60,7 +60,7 @@ export class APIServer {
         const consumeExternalRequest = async (_req: unknown) => {
             const req = requestValidator(_req)
             if (req instanceof arktype.type.errors)
-                throw new Error(`invalid request: ${req.summary}`)
+                throw new TypeError(`invalid request: ${req.summary}`)
             if (req.request !== "COMMAND")
                 throw new Error("invalid external request (command expected)")
             const name = req.node as string

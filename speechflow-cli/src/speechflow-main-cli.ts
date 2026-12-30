@@ -20,11 +20,14 @@ import chalk             from "chalk"
 import * as util         from "./speechflow-util"
 import pkg               from "../../package.json"
 
+/*  logging level  */
+export type LogLevel = Parameters<CLIio["log"]>[0]
+
 /*  command-line options  */
 export interface CLIOptions {
     V: boolean
     S: boolean
-    v: string
+    v: LogLevel
     a: string
     p: number
     C: string

@@ -70,7 +70,7 @@ export default class SpeechFlowNodeA2TDeepgram extends SpeechFlowNode {
         try {
             if (params.length === 2 && params[0] === "suspended") {
                 if (typeof params[1] !== "boolean")
-                    throw new Error("deepgram: invalid suspended argument in external request")
+                    throw new TypeError("deepgram: invalid suspended argument in external request")
                 const suspended = params[1]
                 await this.setSuspended(suspended)
                 this.sendResponse([ "deepgram", "suspended", suspended ])

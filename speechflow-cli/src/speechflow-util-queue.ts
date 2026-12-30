@@ -16,13 +16,13 @@ import * as IntervalTree      from "node-interval-tree"
 import * as util              from "./speechflow-util"
 
 /*  import an object with parsing and strict error handling  */
-export function importObject<T> (name: string, arg: object | string, validator: Type<T, {}>): T {
+export function importObject<T> (name: string, arg: object | string, validator: Type<T>): T {
     const obj: object = typeof arg === "string" ?
         util.run(`${name}: parsing JSON`, () => JSON.parse(arg)) :
         arg
     const result = validator(obj)
     if (result instanceof type.errors)
-        throw new Error(`${name}: validation: ${result.summary}`)
+        throw new TypeError(`${name}: validation: ${result.summary}`)
     return result as T
 }
 
@@ -37,7 +37,6 @@ export class QueuePointer<T extends QueueElement> extends EventEmitter {
 
     /*  construction  */
     constructor (
-        private name: string,
         private queue: Queue<T>
     ) {
         super()
@@ -219,7 +218,7 @@ export class Queue<T extends QueueElement> extends EventEmitter {
     }
     pointerUse (name: string): QueuePointer<T> {
         if (!this.pointers.has(name))
-            this.pointers.set(name, new QueuePointer<T>(name, this))
+            this.pointers.set(name, new QueuePointer<T>(this))
         return this.pointers.get(name)!
     }
     pointerDelete (name: string): void {

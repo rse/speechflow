@@ -20,7 +20,7 @@ export default class SpeechFlowNodeT2TDeepL extends SpeechFlowNode {
     public static name = "t2t-deepl"
 
     /*  internal state  */
-    private deepl: DeepL.Translator | null = null
+    private deepl: DeepL.DeepLClient | null = null
 
     /*  construct node  */
     constructor (id: string, cfg: { [ id: string ]: any }, opts: { [ id: string ]: any }, args: any[]) {
@@ -49,7 +49,7 @@ export default class SpeechFlowNodeT2TDeepL extends SpeechFlowNode {
 
     /*  one-time status of node  */
     async status () {
-        const deepl = new DeepL.Translator(this.params.key)
+        const deepl = new DeepL.DeepLClient(this.params.key)
         const usage = await deepl.getUsage()
         const limit = usage?.character?.limit ?? 1
         const percent = limit > 0 ? ((usage?.character?.count ?? 0) / limit * 100) : 0
@@ -59,7 +59,7 @@ export default class SpeechFlowNodeT2TDeepL extends SpeechFlowNode {
     /*  open node  */
     async open () {
         /*  instantiate DeepL API SDK  */
-        this.deepl = new DeepL.Translator(this.params.key)
+        this.deepl = new DeepL.DeepLClient(this.params.key)
 
         /*  provide text-to-text translation  */
         const translate = async (text: string) => {

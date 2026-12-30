@@ -20,15 +20,14 @@
         "@rse/stx":     "1.1.7"
     },
     "devDependencies": {
-        "nodemon":      "3.1.14",
+        "nodemon":      "3.1.15",
         "watch":        "1.0.2",
-        "concurrently": "10.0.6",
+        "concurrently": "10.1.0",
         "wait-on":      "9.5.1",
         "cross-env":    "10.1.0",
         "shx":          "0.4.0",
         "execa-cli":    "0.9.2",
-        "secretlint":   "13.1.0",
-        "@secretlint/secretlint-rule-preset-recommend": "13.1.0"
+        "secretlint":   "15.5.0"
     },
     "allowScripts": {
         "fsevents":     true

@@ -70,7 +70,7 @@ export default class SpeechFlowNode extends Events.EventEmitter {
     /*  the default constructor  */
     constructor (
         public  id:   string,
-        private cfg:  { [ id: string ]: any },
+        cfg:          { [ id: string ]: any },
         private opts: { [ id: string ]: any },
         private args: any[]
     ) {
@@ -125,7 +125,7 @@ export default class SpeechFlowNode extends Events.EventEmitter {
             if (this.opts[name] !== undefined) {
                 /*  named parameter  */
                 if (typeof this.opts[name] !== spec[name].type)
-                    throw new Error(`invalid type of named parameter "${name}" ` +
+                    throw new TypeError(`invalid type of named parameter "${name}" ` +
                         `(has to be ${spec[name].type})`)
                 if ("match" in spec[name]
                     && (   (   spec[name].match instanceof RegExp
@@ -141,7 +141,7 @@ export default class SpeechFlowNode extends Events.EventEmitter {
                 && spec[name].pos < this.args.length) {
                 /*  positional argument  */
                 if (typeof this.args[spec[name].pos] !== spec[name].type)
-                    throw new Error(`invalid type of positional parameter "${name}" ` +
+                    throw new TypeError(`invalid type of positional parameter "${name}" ` +
                         `(has to be ${spec[name].type})`)
                 if ("match" in spec[name]
                     && (   (   spec[name].match instanceof RegExp

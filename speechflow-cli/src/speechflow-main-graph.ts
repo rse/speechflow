@@ -17,7 +17,7 @@ import objectPath            from "object-path"
 /*  internal dependencies  */
 import SpeechFlowNode        from "./speechflow-node"
 import { NodeConfig }        from "./speechflow-main-config"
-import { CLIOptions }        from "./speechflow-main-cli"
+import { CLIOptions, type LogLevel } from "./speechflow-main-cli"
 import { APIServer }         from "./speechflow-main-api"
 import * as util             from "./speechflow-util"
 
@@ -160,7 +160,7 @@ export class NodeGraph {
     async prepareNodes (): Promise<void> {
         /*  connect node events  */
         for (const node of this.graphNodes) {
-            node.on("log", (level: string, msg: string, data?: any) => {
+            node.on("log", (level: LogLevel, msg: string, data?: any) => {
                 let str = `<${node.id}>: ${msg}`
                 if (data !== undefined)
                     str += ` (${JSON.stringify(data)})`
@@ -215,10 +215,10 @@ export class NodeGraph {
                 this.cli.log("info", `connect stream of node <${node.id}> to stream of node <${other.id}>`)
                 if (!( node.stream instanceof Stream.Readable
                     || node.stream instanceof Stream.Duplex  ))
-                    throw new Error(`stream of output node <${node.id}> is neither of Readable nor Duplex type`)
+                    throw new TypeError(`stream of output node <${node.id}> is neither of Readable nor Duplex type`)
                 if (!( other.stream instanceof Stream.Writable
                     || other.stream instanceof Stream.Duplex  ))
-                    throw new Error(`stream of input node <${other.id}> is neither of Writable nor Duplex type`)
+                    throw new TypeError(`stream of input node <${other.id}> is neither of Writable nor Duplex type`)
                 node.stream.pipe(other.stream)
             }
         }

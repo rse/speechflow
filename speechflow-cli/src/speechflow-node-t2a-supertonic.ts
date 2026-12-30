@@ -133,9 +133,9 @@ export default class SpeechFlowNodeT2ASupertonic extends SpeechFlowNode {
 
             /*  extract audio samples and sample rate  */
             if (!(result.audio instanceof Float32Array))
-                throw new Error("unexpected Supertonic result: audio is not a Float32Array")
+                throw new TypeError("unexpected Supertonic result: audio is not a Float32Array")
             if (typeof result.sampling_rate !== "number")
-                throw new Error("unexpected Supertonic result: sampling_rate is not a number")
+                throw new TypeError("unexpected Supertonic result: sampling_rate is not a number")
             const samples = result.audio
             const outputSampleRate = result.sampling_rate
             if (outputSampleRate !== this.sampleRate) {

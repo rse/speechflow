@@ -24,8 +24,8 @@ export default Vite.defineConfig(({ mode }) => ({
             globals: { Buffer: true }
         })
     ],
-    css: {
-        devSourcemap: mode === "development"
+    dev: {
+        sourcemap: { js: true, css: mode === "development" }
     },
     build: {
         target:                 "es2022",
